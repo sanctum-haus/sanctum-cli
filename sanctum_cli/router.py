@@ -61,7 +61,7 @@ class Decision:
     overrides: tuple[str, ...] = field(default_factory=tuple)
 
 
-def _matches(when: dict[str, object], intent: Intent, attachments: list[Attachment]) -> bool:
+def matches(when: dict[str, object], intent: Intent, attachments: list[Attachment]) -> bool:
     """Tiny matcher for routing rule predicates.
 
     Supported keys:
@@ -121,7 +121,7 @@ def route(
 
     # 4. Config rules
     for idx, rule in enumerate(cfg.routing.rules):
-        if _matches(rule.when, intent, attachments):
+        if matches(rule.when, intent, attachments):
             return Decision(rule.then, rule=f"config.routing.rules[{idx}]")
 
     # 5. Offline → MLX-local if available

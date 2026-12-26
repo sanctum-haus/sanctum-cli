@@ -25,6 +25,9 @@ if TYPE_CHECKING:
 runner = CliRunner()
 
 
+pytestmark = pytest.mark.usefixtures("restic_is_here")
+
+
 @pytest.fixture(autouse=True)
 def _no_live_bridge(monkeypatch: pytest.MonkeyPatch) -> None:
     """Onboard tests must never probe a real Firewalla bridge.

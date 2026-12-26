@@ -13,6 +13,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 from unittest.mock import patch
 
+import httpx
+import httpx2
 import pytest
 import typer
 from typer.testing import CliRunner
@@ -71,6 +73,64 @@ def test_chat_unknown_provider_returns_user_error(
     assert result.exit_code == 1  # USER_ERROR
     combined = result.stdout + (result.stderr or "")
     assert "unknown provider" in combined.lower()
+
+
+def _settings(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str, block: str) -> Path:
+    settings = tmp_path / "instance.yaml"
+    settings.write_text(
+        f"instance: {{name: X, slug: x}}\ncli: {{providers: {{{name}: {{{block}}}}}}}\n", encoding="utf-8"
+    )
+    monkeypatch.setenv("SANCTUM_INSTANCE_FILE", str(settings))
+    monkeypatch.setattr("sanctum_cli.keychain.read", lambda **_k: "a-key")
+    return settings
+
+
+@pytest.mark.parametrize("name", ["mlx_local", "claude", "gemini"])
+@pytest.mark.parametrize("where", ["settings", "shell"])
+def test_an_address_that_nobody_can_read_does_not_show_its_password(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, where: str, name: str
+) -> None:
+    """A / ends the host, so httpx takes the password for a port, and its error quotes it. The SDKs of
+    the companies have an httpx of their own."""
+    wrong, right = "http://me:s3cret/word@model.example.com:8000", "http://model.example.com:8000"
+    monkeypatch.delenv("no_proxy", raising=False)
+    monkeypatch.delenv("NO_PROXY", raising=False)
+    if where == "shell":
+        monkeypatch.setenv("http_proxy", wrong)
+    endpoint = right if where == "shell" else wrong
+    via = "" if name == "mlx_local" else ", via: direct"
+    settings = _settings(tmp_path, monkeypatch, name, f'endpoint: "{endpoint}"{via}')
+    result = runner.invoke(app, ["chat", "-p", name, "hi"])
+    said = " ".join(result.output.split())
+    assert result.exit_code == 5, said
+    assert f"the address of {name}, or of the proxy in your shell, is not valid" in said
+    assert f"look at `cli.providers.{name}` in {settings}, and at HTTPS_PROXY" in said
+    assert "write / as %2F" in said
+    assert "s3cret" not in said
+
+
+@pytest.mark.parametrize(
+    ("name", "via"),
+    [("mlx_local", ""), ("claude", "proxy"), ("claude", "direct"), ("gemini", "proxy"), ("gemini", "direct")],
+)
+def test_the_error_of_a_server_does_not_show_the_password_of_its_address(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str, via: str
+) -> None:
+    """httpx writes the whole address into the error for an answer such as "404"."""
+    for package in (httpx, httpx2):
+        monkeypatch.setattr(
+            package.HTTPTransport,
+            "handle_request",
+            lambda _self, request, package=package: package.Response(404, request=request),
+        )
+    address = "http://me:s3cret@model.example.com:8000"
+    more = f", via: {via}" if via else ""
+    more += f', proxy_url: "{address}"' if (name, via) == ("gemini", "proxy") else ""
+    _settings(tmp_path, monkeypatch, name, f'endpoint: "{address}"{more}')
+    result = runner.invoke(app, ["chat", "-p", name, "hi"])
+    assert result.exit_code != 0
+    assert "404" in result.output
+    assert "s3cret" not in result.output
 
 
 def test_chat_provider_failure_maps_to_provider_error(

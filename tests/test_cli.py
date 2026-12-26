@@ -7,6 +7,8 @@ import re
 import sys
 from typing import TYPE_CHECKING, Any
 
+import httpx
+import httpx2
 import pytest
 from typer.testing import CliRunner
 
@@ -223,6 +225,54 @@ def test_an_unforeseen_error_is_2_lines(
     advice = re.search("`sanctum (.*?) ...`", said)
     assert advice, said
     assert "in _foresee_nothing" in _shell([advice[1], *args], capsys)[1]
+
+
+class _MuteError(Exception):
+    def __str__(self) -> str:
+        raise ValueError("no words")
+
+
+@pytest.mark.usefixtures("shell_hook")
+@pytest.mark.parametrize(
+    ("error", "line"),
+    [
+        (RuntimeError("\n  the disk is full\nand more"), "RuntimeError: the disk is full"),
+        (RuntimeError(), "RuntimeError"),
+        (_MuteError(), "_MuteError"),
+        (SyntaxError("invalid syntax", ("my.py", 1, 3, "a b", 1, 4)), "SyntaxError: invalid syntax (my.py, line 1)"),
+    ],
+)
+def test_the_first_of_the_2_lines_says_what_went_wrong(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], error: Exception, line: str
+) -> None:
+    """For some errors, the first line of Python is empty or names a file."""
+
+    def fail(**_: Any) -> None:
+        raise error
+
+    monkeypatch.setattr(config_cmd, "validate_command", fail)
+    code, said = _shell(["config", "validate"], capsys)
+    assert code == 1
+    assert said.startswith(f"error: {line}\nfix: ")
+    assert said.count("\n") == 2
+
+
+@pytest.mark.usefixtures("shell_hook")
+@pytest.mark.parametrize("package", [httpx, httpx2])
+def test_a_wrong_address_is_no_bug_in_sanctum(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], package: Any
+) -> None:
+    """Each command that asks a server can meet a wrong proxy in the shell."""
+    monkeypatch.setattr(
+        config_cmd, "validate_command", lambda **_: package.URL("http://me:s3cret/word@example.com:80")
+    )
+    code, said = _shell(["config", "validate"], capsys)
+    assert code == 1
+    says = "error: the address of a server in your settings, or of the proxy in your shell, is not valid\nfix: "
+    assert said.startswith(says)
+    assert "HTTPS_PROXY" in said
+    assert "bug in sanctum" not in said
+    assert "s3cret" not in said
 
 
 @pytest.mark.usefixtures("shell_hook")

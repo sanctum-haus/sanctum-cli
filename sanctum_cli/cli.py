@@ -8,9 +8,10 @@ prints a one-liner with its suggested fix and ends with its exit code (per
 
 from __future__ import annotations
 
+import contextlib
 import sys
 from pathlib import Path  # noqa: TC003 - Typer evaluates the annotation at decoration time
-from traceback import format_exception, format_exception_only, format_tb
+from traceback import format_exception, format_tb
 from typing import Annotated, Any
 
 import typer
@@ -18,7 +19,7 @@ from rich.console import Console
 from rich.text import Text
 from typer.core import TyperGroup
 
-from sanctum_cli import __version__, haus
+from sanctum_cli import __version__, config, haus
 from sanctum_cli.commands import agent as agent_cmd
 from sanctum_cli.commands import backup as backup_cmd
 from sanctum_cli.commands import (
@@ -82,7 +83,7 @@ from sanctum_cli.commands.node import node_app
 from sanctum_cli.commands.pact_cmd import pact_app
 from sanctum_cli.commands.safari_cmd import safari_app
 from sanctum_cli.commands.tailnet import tailnet_app
-from sanctum_cli.errors import ExitCode, SanctumError, UserError
+from sanctum_cli.errors import ExitCode, SanctumError, UserError, wrong_address
 from sanctum_cli.haus import haus_required
 from sanctum_cli.install_path import InstallPathError, enforce_install_path
 
@@ -1685,10 +1686,17 @@ def _say_what_went_wrong(
     _exc_type: type[BaseException], exc: BaseException, _tb: object
 ) -> None:
     """An error that nobody foresaw: its first line, and the way to all of it."""
-    said = bug_report_cmd.redact_keys("".join(format_exception_only(exc)))
+    at = f"the addresses in {config.instance_path()}"
+    if error := wrong_address(exc, "a server in your settings", at):
+        _report(error)
+        return
+    said = type(exc).__name__
+    with contextlib.suppress(Exception):  # an error can fail to say what it is
+        words = [line.strip() for line in str(exc).splitlines() if line.strip()]
+        said = ": ".join([said, *words[:1]])
     _report(
         SanctumError(
-            said.partition("\n")[0],
+            bug_report_cmd.redact_keys(said),
             fix="this is a bug in sanctum. Run `sanctum --traceback ...` with the rest of your "
             "command, and report what it says",
         )

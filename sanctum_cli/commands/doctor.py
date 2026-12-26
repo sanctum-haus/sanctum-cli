@@ -22,7 +22,7 @@ from rich.table import Table
 
 from sanctum_cli import brain, config, service_user, upkeep
 from sanctum_cli.backends import b2
-from sanctum_cli.errors import LocalError
+from sanctum_cli.errors import ConfigError, LocalError
 from sanctum_cli.keychain import KeychainLockedError
 from sanctum_cli.providers import Provider, make_provider
 from sanctum_cli.providers.base import HealthSnapshot
@@ -277,7 +277,7 @@ def _probe_providers(cfg: config.Config) -> list[ProviderRow]:
         for n in names:
             try:
                 p = make_provider(n, cfg.cli.providers)
-            except (LocalError, ImportError) as exc:
+            except (ConfigError, LocalError, ImportError) as exc:
                 detail = exc.message[:120] if hasattr(exc, "message") else str(exc)[:120]
                 rows.append(
                     ProviderRow(

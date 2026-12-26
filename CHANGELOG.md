@@ -11,19 +11,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **`sanctum setup` takes the password of your Bell hub or your Orbi.** After the scan of your network, the
   page shows a card for each one that it finds. Sanctum signs in with the password and keeps it only when
-  the device takes it. It changes nothing on the device. `sanctum onboard` does the same in Terminal.
-- **`sanctum config validate` names a setting that does nothing,** for example `cli.modules`. The notes are
-  in `sanctum config validate --json` and in `sanctum status --json` too.
+  the device takes it. It changes nothing on the device. `sanctum onboard` does the same in Terminal. Sanctum
+  cannot keep a password with a letter such as `é` yet, and both say so.
+- **`sanctum config validate` names a setting that does nothing,** for example `cli.modules`, or a routing
+  rule that never counts. The notes are in `sanctum config validate --json` and in `sanctum status --json` too.
 
 ### Changed
 
-- **Sanctum waits 5 seconds for a connection, not minutes.** When a company or your own server does not
-  answer, the next model gets your question. Claude with an API key gets 3 tries first. A model that is
-  connected can still think as long as it needs.
+- **Sanctum waits 5 seconds for each try to connect, not minutes.** When Claude or Gemini does not answer, or
+  your own server in the place of one, the local model of this Mac gets your question, if it has one. Claude
+  with an API key gets 3 tries first. A model that is connected can still think as long as it needs.
 - **An error that nobody foresaw is 2 lines:** what went wrong, and how to get all of it for a bug report.
-  It shows no keys and no passwords. Before, it was a long piece of Python.
+  It hides the keys and passwords in it. Before, it was a long piece of Python.
 - **`sanctum net home` says UNKNOWN when a check did not run,** and names the check. GREEN means that every
-  check ran and is right. `sanctum net home improve` changes nothing without a measurement.
+  check ran and is right. Without the armor script, it looks at the routes of your Firewalla itself. `sanctum
+  net home improve` changes nothing without a measurement, and says so when the Firewalla refused a change.
 - **Enter works on every page of `sanctum setup`.** It presses the main button of the card that you type in.
 - **`sanctum hive swarm submit` asks for the model that `sanctum haus install` puts on a Mac with 32 GB or
   more.** On a smaller Mac, name yours with `--model`.
@@ -32,15 +34,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **`sanctum schedule` shows when the screens open and close on each day,** for each child and each screen:
   the week, the weekend, a single day, the holidays, and a study period that runs. A child without hours in
-  your settings gets the hours of screen-time. When it cannot read an hour, it names it.
+  your settings gets the hours of screen-time. When it cannot read an hour or a date, it names it. A day
+  that does not exist, such as February 30, is no internal error any more, also not for `sanctum screen-time
+  holidays`.
 - **`sanctum net optimize` looks at the addresses of your network first.** Bell's Advanced DMZ does not work
   with addresses that begin with 0 to 127. With those, you get the plan that keeps your addresses.
-- **A password in the address of your backup store is always `***`,** also in an error, in the bug report,
-  in an address for rclone, and when it has a space or a `/` in it.
+- **A password in the address of your backup store is `***`,** also in an error, in the bug report, in an
+  address for rclone, and when it has a space or a `/` in it. The address of a model, or of a proxy in your
+  shell, shows none in an error either.
 - **The last page of `sanctum onboard` names what is missing for your backup:** restic, a newer restic, the
   key of your store, or the token of your cloud. It gives the command for that one.
-- **`cli.providers.gemini.endpoint` works with `via: direct`.** Without `via`, your key goes only to Google,
-  and `sanctum config validate` says so.
+- **`cli.providers.gemini.endpoint` works with `via: direct`,** also when it ends with a version, such as
+  `/v1beta` on Google's pages. Without `via`, your key goes only to Google, and `sanctum config validate`
+  says so.
+- **`sanctum net home` no longer takes a large network at home for the wrong route of a Bell hub.** And an
+  address that your provider shares between many homes is not a public one.
 - **`sanctum endocrine` sees how much memory your Mac has left.** It shows the local services its token now,
   as `sanctum self-test` does. Neither of them sends these calls to a proxy of your shell.
 - **After `sanctum service-user install`, the proxy can read its own certificates.** The old job of the proxy

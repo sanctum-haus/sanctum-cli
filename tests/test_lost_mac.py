@@ -434,6 +434,10 @@ def test_an_error_in_the_settings_does_not_quote_the_password(mac: Mac, line: st
         ("rest:https://me:s3#cr@et@example.com:8000/", SHOWN),
         ("rest:https://me:s3 cr/et@example.com:8000/", SHOWN),
         ("rest:https://me:s3's cr/et@example.com:8000/", SHOWN),
+        ("rest:https://me:12 cret@example.com:8000/", SHOWN),  # it begins as a port does
+        ("rest:https://me:2024/cret@example.com:8000/", SHOWN),
+        ("rest:https://me:12:34 cret@example.com:8000/", SHOWN),
+        ("rest:https://me: cret@example.com:8000/", SHOWN),
         ("rclone:nas,pass=s3cret:backups", "rclone:nas,pass=***:backups"),
         (
             'rclone::sftp,host=nas,user=me,pass="s3,c:r""et",port=22:backups',
@@ -448,6 +452,18 @@ def test_an_error_in_the_settings_does_not_quote_the_password(mac: Mac, line: st
             'CRITICAL: Failed to create file system for "nas,pass=***:backups": no',
         ),
         ('rclone:nas,pass="s3cret:backups', "rclone:nas,pass=***:backups"),  # a quote is missing
+        ("rclone::azurefiles,connection_string='Key=s3cret':x", "rclone::azurefiles,connection_string=***:x"),
+        (  # rclone writes an address with quotes in it like this
+            r'Failed to create file system for "nas,pass=\"s3,c:ret\",port=22:backups": no',
+            'Failed to create file system for "nas,pass=***,port=22:backups": no',
+        ),
+        ("Invalid port: 's3cr et'", "Invalid port: ***"),
+        ("nonnumeric port: 's3cret'", "nonnumeric port: ***"),
+        (
+            "Port could not be cast to integer value as 's3cret'",
+            "Port could not be cast to integer value as ***",
+        ),
+        ("invalid literal for int() with base 10: 's3cret'", "invalid literal for int() with base 10: ***"),
         *[
             (plain, plain)
             for plain in (
@@ -457,6 +473,7 @@ def test_an_error_in_the_settings_does_not_quote_the_password(mac: Mac, line: st
                 "sftp:me@example.com:/srv/store",
                 "sftp://me@example.com:2222//srv/store",
                 "rest:https://example.com:8000/me@home/",
+                "rest:http://localhost:8000/me@home/",
                 "rest:http://[::1]:8000/me@home/",
                 "rest:http://me@[::1]:8000/ and me@example.com",
                 "rclone:gdrive-sanctum:sanctum-restic",
@@ -1264,6 +1281,17 @@ def test_the_first_setup_goes_on_with_an_old_restic(mac: Mac) -> None:
 def test_a_store_that_works_does_not_need_a_new_restic(old_mac: Mac) -> None:
     assert "Your Data backup ✓" in old_mac.sanctum("onboard", "--no-open", answers="\n" * 60)
     old_mac.sanctum("backup", "run", "--recipe", "family")
+
+
+def test_the_setup_goes_on_when_restic_is_gone(old_mac: Mac, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The store and its keys are here. The setup ended in the middle, with an error."""
+    which = shutil.which
+    monkeypatch.setattr(
+        shutil, "which", lambda name, *a, **kw: None if name == "restic" else which(name, *a, **kw)
+    )
+    said = old_mac.sanctum("onboard", "--no-open", answers="\n" * 60)
+    assert "Your Data no backup yet" in said
+    assert "Run `brew install restic`, then `sanctum onboard` again." in said
 
 
 @pytest.mark.usefixtures("old_restic")

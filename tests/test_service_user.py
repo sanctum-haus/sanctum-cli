@@ -307,15 +307,16 @@ def test_the_old_jobs_of_the_user_do_not_come_back_at_the_next_login(
     system.mkdir()
     agents = tmp_path / "home" / "Library" / "LaunchAgents"
     agents.mkdir(parents=True)
-    for label in su.WAVE1_LABELS:
-        (agents / f"{label}.plist").write_text("old", encoding="utf-8")
     monkeypatch.setattr(su, "DAEMON_DIR", system)
     monkeypatch.setattr(su, "_run", lambda *_a, **_kw: None)
-    su._install_plists(tmp_path / "home")
-    assert sorted(file.name for file in agents.iterdir()) == sorted(
-        f"{label}.plist.disabled-wave1" for label in su.WAVE1_LABELS
-    )
-    assert {file.name for file in system.iterdir()} == {f"{label}.plist" for label in su.WAVE1_LABELS}
+    for _ in range(2):  # an older version can put them back, and then the files of the first time are here
+        for label in su.WAVE1_LABELS:
+            (agents / f"{label}.plist").write_text("old", encoding="utf-8")
+        su._install_plists(tmp_path / "home")
+        assert sorted(file.name for file in agents.iterdir()) == sorted(
+            f"{label}.plist.disabled-wave1" for label in su.WAVE1_LABELS
+        )
+    assert {file.name for file in system.glob("*.plist")} == {f"{label}.plist" for label in su.WAVE1_LABELS}
 
 
 @pytest.mark.parametrize("label", su.WAVE1_LABELS)

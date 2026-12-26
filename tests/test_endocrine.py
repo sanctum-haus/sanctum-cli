@@ -1120,6 +1120,26 @@ class TestAlertRateReadsRealForceFlowHistory:
             srv.shutdown()
             srv.server_close()
 
+    def test_a_proxy_of_the_shell_does_not_hide_the_alerts(self, monkeypatch) -> None:
+        """It does not reach the 127.0.0.1 of this Mac."""
+        import urllib.request
+
+        from sanctum_cli.endocrine import bloodstream, gland_daemon
+
+        monkeypatch.setattr(urllib.request, "_opener", None)  # `urlopen` keeps the proxies of its first call
+        for name in ("no_proxy", "NO_PROXY"):
+            monkeypatch.delenv(name, raising=False)
+        for name in ("http_proxy", "HTTP_PROXY", "all_proxy", "ALL_PROXY"):
+            monkeypatch.setenv(name, "http://127.0.0.1:9")
+        srv = self._serve({})
+        try:
+            host, port = srv.server_address
+            monkeypatch.setenv(bloodstream.FORCE_FLOW_ENV, f"http://{host}:{port}")
+            assert gland_daemon.read_alert_rate_1h(timeout=5.0) == 0
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
     def test_unreachable_history_is_honest_none_not_zero(self, monkeypatch) -> None:
         from sanctum_cli.endocrine import bloodstream, gland_daemon
 

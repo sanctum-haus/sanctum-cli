@@ -180,7 +180,7 @@ def _armor_row(armor: ArmorState | None) -> Probe:
     if armor is None:
         return Probe("Armor", Health.UNKNOWN, "probe unavailable")
     st = (armor.state or "").upper()
-    if st == "HEALTHY" and armor.poison is not True:
+    if st in ("HEALTHY", "NO_POISON") and armor.poison is not True:
         return Probe("Armor", Health.OK, armor.detail or "singlenat armor HEALTHY")
     if armor.poison is True:
         return Probe(
@@ -191,6 +191,8 @@ def _armor_row(armor: ArmorState | None) -> Probe:
         )
     if st.startswith("DEGRADED") or st == "DARK":
         return Probe("Armor", Health.DOWN, armor.detail or st)
+    if st in ("", "UNKNOWN", "FW_UNREACHABLE", "LOCAL_LAN_DOWN"):  # the script could not look
+        return Probe("Armor", Health.UNKNOWN, armor.detail or "not measured")
     return Probe("Armor", Health.ATTENTION, armor.detail or (st or "unknown"))
 
 

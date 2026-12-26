@@ -1039,6 +1039,9 @@ def _try_router(kind: str, typed: str) -> dict[str, Any]:
     before = onboard.password_on_this_mac(service=service, account=account)
     if not typed and not before:
         return {"ok": False, "detail": "First, type the password."}
+    if problem := onboard.cannot_keep(typed):
+        return {"ok": False, "detail": problem}
+    password = typed or before
     try:
         config.load_raw_if_present(config.instance_path())  # before a password goes anywhere
         if not onboard.keep_if_it_works(
@@ -1047,11 +1050,13 @@ def _try_router(kind: str, typed: str) -> dict[str, Any]:
             service=service,
             account=account,
             before=before,
-            password=typed or before,
+            password=password,
         ):
             stays = "The password on this Mac stays as it is" if before else "Nothing was stored"
-            said = "not connected. It did not take the password, or it did not answer"
-            return {"ok": False, "detail": f"{said}. {stays}."}
+            return {
+                "ok": False,
+                "detail": f"not connected: {onboard.why_not(provider, password)} {stays}.",
+            }
         onboard.set_device_reference(
             kind=kind,
             brand=type(provider).brand,

@@ -60,6 +60,34 @@ def test_bug_report_hides_the_new_kind_of_a_google_key() -> None:
     assert key[:12] not in bug_report_cmd.redact_text(f"401 for {key}, says Google")
 
 
+@pytest.mark.parametrize(
+    ("text", "shown"),
+    [
+        ("KeyError: {'password': 'hunter2hunter2'}", "KeyError: {'password': '<REDACTED>'}"),
+        ('{"api_key": "hunter2hunter2"}', '{"api_key": "<REDACTED>"}'),
+        ("AWS_SECRET_ACCESS_KEY=hunter2hunter2", "AWS_SECRET_ACCESS_KEY=<REDACTED>"),
+        ("password=hunter2", "password=<REDACTED>"),
+        ("RESTIC_PASSWORD='hunter2'", "RESTIC_PASSWORD='<REDACTED>'"),
+        ("Authorization: Basic bWU6czNjcmV0", "Authorization: Basic <REDACTED_TOKEN>"),
+        ("https://example.com/x?a=1&key=hunter2&b=2", "https://example.com/x?a=1&key=<REDACTED>&b=2"),
+        ("Command '['x', '--api-key', 'hunter2']' failed", "Command '['x', '--api-key', '<REDACTED>']' failed"),
+        ("Illegal header value b'hunter2\\n'", "Illegal header value b'<REDACTED>'"),
+        *[
+            (plain, plain)
+            for plain in (
+                "Basic authentication failed",
+                "Basic Authentication required",
+                "wrong password: type it again",
+                "the token: none",
+                "Command '['x', '--max-tokens', '100']' failed",
+            )
+        ],
+    ],
+)
+def test_bug_report_hides_a_key_as_programs_write_it(text: str, shown: str) -> None:
+    assert bug_report_cmd.redact_keys(text) == shown
+
+
 @pytest.mark.parametrize("password", ["s3cret", "s3cret!", "s3/cr@et", "s3 cr@ et"])
 def test_bug_report_hides_an_address_with_a_password(password: str) -> None:
     said = bug_report_cmd.redact_text(f"no answer from rest:https://me:{password}@example.com:8000/x")

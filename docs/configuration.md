@@ -15,12 +15,6 @@ instance:
 
 cli:
   default_provider: claude          # for `sanctum chat`, when you have added a key
-  routing:
-    rules:
-      - when: { has_image: true }
-        then: gemini
-      - when: { intent: code }
-        then: claude
   telemetry:                        # a log on this Mac; it goes nowhere
     enabled: true
     redact_prompts: true
@@ -53,7 +47,7 @@ The first of these that is there decides:
 
 1. `--provider`, for 1 question
 2. `SANCTUM_PROVIDER`, for 1 shell
-3. the first line of `cli.routing.rules` that fits
+3. the first line of `cli.routing.rules` that fits, for example `when: { intent: chat }`
 4. `cli.routing.fallback`
 5. `cli.default_provider`, which `sanctum onboard` and `sanctum setup` write
 6. the model on this Mac

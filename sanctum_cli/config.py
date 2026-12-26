@@ -170,20 +170,30 @@ class Telemetry(StrictModel):
 
 # The address of a store can have a password in it: rest:https://me:password@example.com/. It ends
 # at the last @ before the path. restic takes none with a / or a space in it, but its error shows it.
+# Digits and then a / are the port of a host, and a password when no dot stands before the colon.
 _PASSWORD_IN_ADDRESS = re.compile(
     r"(://[^/\s:\[]*):(?:[^/\s]*|(?!\d+/)\S*|(?!\s|\d+[:\s/])[^\"\n]*)@"
+    r"|(://(?!localhost:)[^/\s:\[.]*):[^\"\n]*@"
 )
-# rclone takes settings in an address too: rclone:nas,pass=password:folder. Its errors show them.
+# rclone takes settings in an address too: rclone:nas,pass=password:folder. Its errors show them, and
+# some errors write each " as \".
 _SECRET_IN_RCLONE = re.compile(
-    r"(,[\w-]*(?:pass|secret|token|key|cred|sas|auth|cookie|header|grant|session)[\w-]*=)"
-    r"""(?:"(?:[^"]|"")*"|'(?:[^']|'')*')?[^,:\n]*""",
+    r"(,[\w-]*(?:pass|secret|token|key|cred|sas|auth|cookie|header|grant|session|connection_string)[\w-]*=)"
+    r"""(?:\\"(?:[^"\\\n]|\\\\|\\"\\")*\\"|"(?:[^"]|"")*"|'(?:[^']|'')*')?[^,:\n]*""",
     re.IGNORECASE,
+)
+# A / in the password of an address ends the host. What stands before it is no port, and the errors of
+# Python and httpx quote it.
+_NO_PORT = re.compile(
+    r"((?:Invalid port|nonnumeric port|Port could not be cast to integer value as|"
+    r"invalid literal for int\(\) with base 10):? )(['\"]).*\2"
 )
 
 
 def redact_password(text: str) -> str:
     """For a screen, a log or an error: the text with *** for the password in an address."""
-    return _SECRET_IN_RCLONE.sub(r"\1***", _PASSWORD_IN_ADDRESS.sub(r"\1:***@", text))
+    text = _PASSWORD_IN_ADDRESS.sub(r"\1\2:***@", text)
+    return _NO_PORT.sub(r"\1***", _SECRET_IN_RCLONE.sub(r"\1***", text))
 
 
 class CloudBackupRepo(StrictModel):

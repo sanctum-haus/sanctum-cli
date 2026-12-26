@@ -7,7 +7,7 @@ noon, and an hour that is not written has a default. More time for once is ``POS
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from typing import Any
 
 import typer
@@ -60,7 +60,8 @@ def _hours(info: dict[str, Any], day: int, *, morning: bool) -> tuple[int, int] 
         return _pair(named, "", "")
     if (day - 1 if morning else day) in (4, 5) and "weekend" in layers:
         return _pair(layers["weekend"] or {}, "23:00", "09:00")
-    return _pair(layers.get("weekday", layers) or {}, "21:30", "07:00")
+    # An empty `weekday:` stops the engine too, so it is a problem here and not 2 defaults.
+    return _pair(layers.get("weekday", layers), "21:30", "07:00")
 
 
 def _usual_week(info: dict[str, Any]) -> list[bool]:
@@ -108,15 +109,29 @@ def _days(first: int, last: int) -> str:
     return f"{_DAYS[first]} {'and' if last - first == 1 else 'to'} {_DAYS[last]}"
 
 
-def _study_runs(study: dict[str, Any], now: datetime) -> bool:
-    """A night begins at noon. An end that cannot be read does not end the period."""
-    if not study.get("enabled"):
-        return False
+def _last_day(study: dict[str, Any]) -> date | None:
+    """The last day of the study period. None: it has none, or one that cannot be read."""
+    until = study.get("until")
+    if isinstance(until, date):
+        return until.date() if isinstance(until, datetime) else until
     try:
-        until = datetime.strptime(str(study.get("until")), "%Y-%m-%d").date()
+        return datetime.strptime(str(until), "%Y-%m-%d").date()
     except ValueError:
-        return True
-    return (now - timedelta(hours=12)).date() <= until
+        return None
+
+
+def _study_runs(study: dict[str, Any], now: datetime) -> bool:
+    """A night begins at noon. A period without a last day does not end."""
+    last = _last_day(study)
+    return bool(study.get("enabled")) and (last is None or (now - timedelta(hours=12)).date() <= last)
+
+
+def _wrong_date(info: dict[str, Any]) -> str:
+    """What to say about a study period that never ends, because nobody can read its last day."""
+    study = (info.get("schedule") or {}).get("study_mode") or {}
+    if not (study.get("enabled") and study.get("until")) or _last_day(study):
+        return ""
+    return f"{study['until']!r} is not a date, so the study period does not end. Write it like \"2027-01-31\"."
 
 
 def rows(info: dict[str, Any], now: datetime) -> list[tuple[str, str, str]]:
@@ -131,7 +146,8 @@ def rows(info: dict[str, Any], now: datetime) -> list[tuple[str, str, str]]:
             found.append(("Before a day off", *_ALWAYS_OPEN))
     study = layers.get("study_mode") or {}
     if _study_runs(study, now):
-        days = f"Study period, until {study['until']}" if study.get("until") else "Study period"
+        last = _last_day(study)
+        days = f"Study period, until {last}" if last else "Study period"
         hours = _pair(study, "20:00", "07:00")
         found.insert(0, (days, _clock(hours[1]), _clock(hours[0])) if hours else (days, *_ALWAYS_OPEN))
     return found
@@ -165,6 +181,8 @@ def schedule_command() -> None:
         except (AttributeError, TypeError):
             problems.append(f"{key}: this is not a schedule that screen-time knows.")
             continue
+        if wrong := _wrong_date(info):
+            problems.append(f"{key}: {wrong}")
         for i, cells in enumerate(found):
             table.add_row(Text("" if i else str(info.get("name", key))), *cells)
             study = study or cells[0].startswith("Study")

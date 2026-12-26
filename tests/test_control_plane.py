@@ -116,6 +116,29 @@ def test_no_proxy_of_the_shell_gets_the_token(
     assert [record["pattern"] for record in chitti] == ["hormone-panel", "cycle"]
 
 
+def test_a_redirect_does_not_take_the_token_along(home: Path) -> None:
+    """A program on this port could send the call, with the token in it, to another machine."""
+    write_token(home)
+    seen: list[tuple[str, str | None]] = []
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            seen.append((self.path, self.headers.get("Authorization")))
+            self.send_response(200 if self.path == "/there" else 302)
+            self.send_header("Location", "/there")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+        def log_message(self, *args: object) -> None:
+            return
+
+    with http.server.HTTPServer(("127.0.0.1", 0), Handler) as server:
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        assert control_plane.call(f"http://127.0.0.1:{server.server_address[1]}/fluid", timeout=5.0) == b""
+        server.shutdown()
+    assert seen == [("/fluid", "Bearer the-token-of-this-mac"), ("/there", None)]
+
+
 def test_without_a_token_nothing_is_invented(chitti: list[dict[str, object]]) -> None:
     assert gland_daemon.read_memory_headroom_mb(timeout=5.0) is None
     assert bloodstream.broadcast_to_chitti(Panel.neutral(), timeout=5.0) is False

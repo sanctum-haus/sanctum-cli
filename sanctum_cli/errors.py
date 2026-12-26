@@ -67,6 +67,21 @@ class ConfigError(SanctumError):
     exit_code = ExitCode.CONFIG_ERROR
 
 
+def wrong_address(exc: BaseException, of: str, at: str) -> ConfigError | None:
+    """For an address that httpx cannot read: an error without its words. None for each other error.
+
+    A / in a password ends the host, so httpx takes the password for a port, and quotes a part of it.
+    The name of the error counts and not its class: the SDKs bring an httpx of their own.
+    """
+    if type(exc).__name__ != "InvalidURL":
+        return None
+    return ConfigError(
+        f"the address of {of}, or of the proxy in your shell, is not valid",
+        fix=f"look at {at}, and at HTTPS_PROXY, HTTP_PROXY and ALL_PROXY. "
+        "In a password, write / as %2F, # as %23 and ? as %3F",
+    )
+
+
 def not_plain_text(what: str) -> UserError:
     """For a PDF, or a text file with the encoding of an old Windows program."""
     fix = "save it as plain text with the encoding Unicode (UTF-8). TextEdit can do that"

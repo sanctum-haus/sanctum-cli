@@ -124,6 +124,17 @@ def test_a_feed_that_takes_the_question_and_says_nothing_is_an_error(
             stop.cancel()
 
 
+def test_the_error_does_not_quote_the_password_of_a_proxy(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A / ends the host, so httpx takes the password for a port, and its error quotes it."""
+    for name in ("no_proxy", "NO_PROXY"):
+        monkeypatch.delenv(name, raising=False)
+    for name in ("http_proxy", "https_proxy"):
+        monkeypatch.setenv(name, "http://me:s3cret/word@proxy.example.com:8080")
+    with pytest.raises(release_feed.FeedError, match="did not answer") as refused:
+        release_feed.read()
+    assert "s3cret" not in str(refused.value)
+
+
 def test_no_answer_never_puts_an_older_suite_back(no_download: list[str]) -> None:
     """The version built into the program was used when the feed was silent."""
     _have_suite("rust-v1.0.99", "c" * 64)

@@ -354,7 +354,7 @@ def parse_yaml_or_json(text: str) -> list[HolidayEntry]:
     """Parse a ``holidays.yaml`` or JSON holiday pack into entries."""
     try:
         raw = yaml.safe_load(text)
-    except yaml.YAMLError as exc:
+    except (ValueError, yaml.YAMLError) as exc:  # 2027-02-30 is a ValueError
         raise UserError(f"could not parse YAML/JSON calendar: {exc}") from exc
     if isinstance(raw, dict):
         items = raw.get("holidays")
@@ -634,10 +634,17 @@ def _api_url_and_token() -> tuple[str, str | None]:
     return url, (token or None)
 
 
+def _read(path: Path) -> Any:
+    try:
+        return yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    except (OSError, ValueError, yaml.YAMLError) as exc:
+        raise LocalError(f"could not read {path}: {exc}") from exc
+
+
 def _load_entries_from_file(path: Path) -> list[HolidayEntry]:
     if not path.is_file():
         return []
-    raw = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    raw = _read(path)
     if not isinstance(raw, dict):
         raise LocalError(f"{path} is not a YAML mapping")
     out: list[HolidayEntry] = []
@@ -663,7 +670,7 @@ def _write_entries_to_file(path: Path, entries: list[HolidayEntry]) -> Path | No
     existing_raw: dict[str, Any] = {}
     backup: Path | None = None
     if path.is_file():
-        loaded = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+        loaded = _read(path)
         if isinstance(loaded, dict):
             existing_raw = loaded
         backup = path.parent / f"{path.name}.bak"

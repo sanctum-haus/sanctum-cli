@@ -636,8 +636,8 @@ def _install_plists(op_home: Path) -> None:
     for label in WAVE1_LABELS:
         agent = agents / f"{label}.plist"
         disabled = agents / f"{label}.plist.disabled-wave1"
-        if agent.is_file() and not disabled.is_file():
-            agent.rename(disabled)
+        if agent.is_file():
+            agent.replace(disabled)
             if op_uid is not None:
                 _run(["launchctl", "bootout", f"gui/{op_uid}/{label}"], check=False)
 

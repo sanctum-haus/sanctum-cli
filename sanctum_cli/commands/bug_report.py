@@ -41,7 +41,15 @@ _KEY_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"\b(?:ghp|gho|ghu|ghs|github_pat)_[A-Za-z0-9_]{16,}\b"), "<REDACTED_GH_TOKEN>"),
     (re.compile(r"\b(?:AIzaSy|AQ\.)[A-Za-z0-9_\-]{20,}"), "<REDACTED_GOOGLE_KEY>"),
     (re.compile(r"(?i)(Bearer\s+)[A-Za-z0-9._\-]{12,}"), r"\1<REDACTED_TOKEN>"),
-    (re.compile(r"(?i)((?:api[_-]?key|token|secret|password)\s*[:=]\s*['\"]?)[A-Za-z0-9._\-/+]{12,}"), r"\1<REDACTED>"),
+    # "Basic authentication" is no secret: a capital, a digit or a = stands in one.
+    (re.compile(r"((?i:Basic)\s+)(?=.[a-z]*[A-Z0-9+/=])[A-Za-z0-9+/]{8,}={0,2}"), r"\1<REDACTED_TOKEN>"),
+    (re.compile(r"(?i)((?:api[_-]?key|token|secret|secret[_-]access[_-]key|password|passphrase)['\"]?\s*[:=]\s*['\"]?)[A-Za-z0-9._\-/+]{12,}"), r"\1<REDACTED>"),
+    # A short password: only where nothing else can stand, after = or in quotes.
+    (re.compile(r"(?i)((?:password|passphrase)['\"]?\s*(?:=\s*['\"]?|:\s*['\"]))[^\s'\"<]+"), r"\1<REDACTED>"),
+    (re.compile(r"([?&]key=)[^&\s'\"<]+"), r"\1<REDACTED>"),
+    # Python shows a command as a list, and httpx the value of a header that it refused.
+    (re.compile(r"(?i)(['\"]--?[\w-]*(?:key|token|secret|password|passphrase)['\"], ['\"])[^'\"]+"), r"\1<REDACTED>"),
+    (re.compile(r"(header value b?['\"])[^'\"]+"), r"\1<REDACTED>"),
 )
 
 # Patterns scrubbed unconditionally before any diagnostic leaves the machine.
