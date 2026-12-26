@@ -18,6 +18,7 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from typer.testing import CliRunner
 
 from sanctum_cli.cli import app
+from sanctum_cli.commands import dragon as dragon_cmd
 from sanctum_cli.commands import haus_cmd
 from sanctum_cli.commands import update as update_cmd
 from sanctum_cli.commands import yoda as yoda_cmd
@@ -666,3 +667,150 @@ def test_ensure_hub_support_files_prefers_arete27b_ablation_bank(tmp_path: Path)
     assert ablation_path == root / "ablation" / "refusal_dirs_arete27b_v1.safetensors"
     assert ablation_path.read_bytes() == b"ARETE27B"
     assert (root / "ablation" / "refusal_dirs_38_v2.safetensors").read_bytes() == b"QWEN38"
+
+
+def test_proxyd_config_updates_only_sanctum_local_model_on_reinstall(tmp_path: Path) -> None:
+    certs_dir = tmp_path / ".sanctum" / "certs"
+    proxy_cfg = tmp_path / ".sanctum" / "sanctum-proxy" / "config.yaml"
+
+    haus_cmd.write_portable_proxyd_config(
+        config_path=proxy_cfg,
+        certs_dir=certs_dir,
+        api_model_name="Arete-27B-MLX-4bit",
+    )
+    edited = yaml.safe_load(proxy_cfg.read_text(encoding="utf-8"))
+    edited["presidio_scrub"] = False
+    edited["models"][0]["read_timeout_secs"] = 900
+    edited["models"].append(
+        {"name": "council-brain", "provider": "anthropic", "api_model": "claude-opus"}
+    )
+    edited["model_aliases"]["custom-seat"] = "council-brain"
+    proxy_cfg.write_text(yaml.safe_dump(edited, sort_keys=False), encoding="utf-8")
+
+    haus_cmd.write_portable_proxyd_config(
+        config_path=proxy_cfg,
+        certs_dir=certs_dir,
+        api_model_name="Qwen3.5-9B-4bit",
+        force=False,
+    )
+    updated = yaml.safe_load(proxy_cfg.read_text(encoding="utf-8"))
+    assert updated["presidio_scrub"] is False
+    assert updated["models"][0]["api_model"] == "Qwen3.5-9B-4bit"
+    assert updated["models"][0]["read_timeout_secs"] == 900
+    assert updated["models"][1] == {
+        "name": "council-brain",
+        "provider": "anthropic",
+        "api_model": "claude-opus",
+    }
+    assert updated["model_aliases"]["custom-seat"] == "council-brain"
+
+    # A local entry redirected by the user to another address stays untouched.
+    updated["models"][0]["api_base"] = "https://127.0.0.1:2444"
+    proxy_cfg.write_text(yaml.safe_dump(updated, sort_keys=False), encoding="utf-8")
+    haus_cmd.write_portable_proxyd_config(
+        config_path=proxy_cfg,
+        certs_dir=certs_dir,
+        api_model_name="Arete-27B-MLX-4bit",
+        force=False,
+    )
+    redirected = yaml.safe_load(proxy_cfg.read_text(encoding="utf-8"))
+    assert redirected["models"][0]["api_model"] == "Qwen3.5-9B-4bit"
+
+
+def test_settings_keep_their_rights_and_their_link(tmp_path: Path) -> None:
+    real, link = tmp_path / "mine" / "config.yaml", tmp_path / "config.yaml"
+    real.parent.mkdir()
+    real.write_text("models: []\n")
+    real.chmod(0o600)
+    link.symlink_to(real)
+    haus_cmd._replace_settings(link, {"models": [1]})
+    assert link.is_symlink() and real.read_text() == "models:\n- 1\n"
+    assert real.stat().st_mode & 0o777 == 0o600
+    assert [p.name for p in real.parent.iterdir()] == ["config.yaml"]
+
+
+def test_reinstall_with_another_tier_updates_proxy_manifest_and_model_job(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(haus_cmd.platform, "system", lambda: "Darwin")
+    monkeypatch.setattr(haus_cmd.platform, "machine", lambda: "arm64")
+    monkeypatch.setattr(haus_cmd, "detect_ram_gb", lambda: 32)
+    monkeypatch.setattr(haus_cmd, "ensure_local_tokens", lambda *_a, **_k: None)
+
+    def fake_suite(_url: str, _sha: str, bin_dir: Path, **_k: object) -> tuple[str, list[str]]:
+        bin_dir.mkdir(parents=True, exist_ok=True)
+        for name in ("sanctum-mlx", "proxyd", "refusal_dirs_arete27b_v1.safetensors"):
+            (bin_dir / name).write_bytes(b"stub")
+        return "a" * 64, ["proxyd", "refusal_dirs_arete27b_v1.safetensors", "sanctum-mlx"]
+
+    def fake_model(_repo: str, dest: Path, **_k: object) -> Path:
+        dest.mkdir(parents=True, exist_ok=True)
+        (dest / "model.safetensors").write_bytes(b"weights")
+        return dest
+
+    def fake_bundle(_url: str, _sha: str, target: Path, **_k: object) -> str:
+        ad = target / "adapter"
+        ad.mkdir(parents=True, exist_ok=True)
+        (ad / "adapters.safetensors").write_bytes(b"lora")
+        return "b" * 64
+
+    monkeypatch.setattr(haus_cmd, "download_and_install_rust_suite", fake_suite)
+    monkeypatch.setattr(haus_cmd, "download_hf_snapshot", fake_model)
+    monkeypatch.setattr(dragon_cmd, "_download_and_verify_bundle", fake_bundle)
+
+    # First install: 27b on a 32 GB Mac.
+    res_27 = runner.invoke(app, ["haus", "install", "--tier", "27b", "--skip-boot"])
+    assert res_27.exit_code == 0, res_27.output
+    root = haus_cmd.sanctum_root()
+    proxy_cfg = root / "sanctum-proxy" / "config.yaml"
+    mlx_plist = Path.home() / "Library" / "LaunchAgents" / "haus.sanctum.mlx.plist"
+    assert dragon_cmd.load_manifest()["tier"] == "27b"
+    pl_27 = plistlib.loads(mlx_plist.read_bytes())
+    assert "22000" in pl_27["ProgramArguments"]
+    assert "--adapter-path" in pl_27["ProgramArguments"]
+    assert "SANCTUM_MLX_ABLATION_DIRS" in pl_27["EnvironmentVariables"]
+
+    # Hand-edit the proxy config, then switch to 9b.
+    edited = yaml.safe_load(proxy_cfg.read_text(encoding="utf-8"))
+    edited["presidio_scrub"] = False
+    proxy_cfg.write_text(yaml.safe_dump(edited, sort_keys=False), encoding="utf-8")
+
+    res_9 = runner.invoke(app, ["haus", "install", "--tier", "9b", "--skip-boot"])
+    assert res_9.exit_code == 0, res_9.output
+    cfg_9 = yaml.safe_load(proxy_cfg.read_text(encoding="utf-8"))
+    assert cfg_9["presidio_scrub"] is False
+    assert cfg_9["models"][0]["api_model"] == "Qwen3.5-9B-4bit"
+    assert not dragon_cmd.manifest_path().exists()
+    pl_9 = plistlib.loads(mlx_plist.read_bytes())
+    assert pl_9["ProgramArguments"][2].endswith("Qwen3.5-9B-4bit")
+    assert "10000" in pl_9["ProgramArguments"]
+    assert "8000" in pl_9["ProgramArguments"]
+    assert "22000" not in pl_9["ProgramArguments"]
+    assert "--adapter-path" not in pl_9["ProgramArguments"]
+    assert "SANCTUM_MLX_ABLATION_DIRS" not in pl_9["EnvironmentVariables"]
+    assert haus_cmd.load_rust_state()["tier"] == "9b"
+
+    # Switch back to 27b: proxy, manifest, and job all fit 27b again while hand edit stays.
+    res_back = runner.invoke(app, ["haus", "install", "--tier", "27b", "--skip-boot"])
+    assert res_back.exit_code == 0, res_back.output
+    cfg_back = yaml.safe_load(proxy_cfg.read_text(encoding="utf-8"))
+    assert cfg_back["presidio_scrub"] is False
+    assert cfg_back["models"][0]["api_model"] == "Arete-27B-MLX-4bit"
+    assert dragon_cmd.load_manifest()["tier"] == "27b"
+    pl_back = plistlib.loads(mlx_plist.read_bytes())
+    assert "22000" in pl_back["ProgramArguments"]
+    assert "--adapter-path" in pl_back["ProgramArguments"]
+
+    # 9b on a 64 GB Mac also uses the 9b memory budget.
+    specs_64_9b = {
+        s["Label"]: s
+        for s in haus_cmd.build_launchagent_specs(
+            home=Path.home(),
+            model_dir=Path.home() / "models" / "mlx" / "Qwen3.5-9B-4bit",
+            adapter_dir=None,
+            ram_gb=64,
+            tier="9b",
+        )
+    }
+    assert "10000" in specs_64_9b["haus.sanctum.mlx"]["ProgramArguments"]
+    assert "26000" not in specs_64_9b["haus.sanctum.mlx"]["ProgramArguments"]

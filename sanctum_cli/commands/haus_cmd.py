@@ -68,7 +68,7 @@ from sanctum_cli import (
 from sanctum_cli.commands import agent
 from sanctum_cli.commands import dragon as dragon_cmd
 from sanctum_cli.errors import LocalError
-from sanctum_cli.mesh.metrics import detect_chip, detect_ram_gb
+from sanctum_cli.mesh.metrics import _resolve_executable, detect_chip, detect_ram_gb
 from sanctum_cli.upkeep import mint_local_pki
 
 if TYPE_CHECKING:
@@ -92,6 +92,7 @@ DEFAULT_RUST_SHA256 = "97a375538329f2997aad520e358e0af7ad945a3878078bc89939e55c3
 # raise it: a number that is too low would install a suite that this Mac cannot run.
 DEFAULT_RUST_MIN_MACOS = "15"
 _SHA256_RE = re.compile(r"^[0-9a-fA-F]{64}$")
+_BOOTTIME_SEC_RE = re.compile(r"\bsec\s*=\s*(\d+)\b")
 # How long an old process may take to end before launchd takes its successor.
 JOB_END_WAIT_S = 60.0
 STILL_ENDING = 36  # launchctl: the job goes, but its process needs some more seconds
@@ -1068,6 +1069,55 @@ def _seats_of_the_brain() -> list[str]:
     return [seat for seat in COUNCIL_SEAT_MODELS.values() if seat != "council-code"]
 
 
+def _update_local_model_in_proxyd_config(
+    config_path: Path,
+    *,
+    api_model_name: str,
+    coder_model_name: str | None = None,
+) -> None:
+    """Update only ``api_model`` on Sanctum's local model entries in an existing proxy config.
+
+    Other settings and custom models stay untouched so hand edits survive a reinstall.
+    """
+    try:
+        cfg = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+    except (OSError, yaml.YAMLError):
+        return
+    if not isinstance(cfg, dict):
+        return
+    models = cfg.get("models")
+    if not isinstance(models, list):
+        return
+    targets: dict[tuple[str, str], str] = {
+        (brain.MODEL, "https://127.0.0.1:1337"): api_model_name,
+    }
+    if coder_model_name:
+        targets[("council-code", "https://127.0.0.1:3301")] = coder_model_name
+    changed = False
+    for entry in models:
+        if not isinstance(entry, dict) or entry.get("provider") != "local":
+            continue
+        name, base = entry.get("name"), entry.get("api_base")
+        if not isinstance(name, str) or not isinstance(base, str):
+            continue
+        wanted = targets.get((name, base))
+        if wanted and entry.get("api_model") != wanted:
+            entry["api_model"] = wanted
+            changed = True
+    if changed:
+        _replace_settings(config_path, cfg)
+
+
+def _replace_settings(path: Path, settings: dict[str, Any]) -> None:
+    """Write them in 1 step. The file keeps its rights, and a link still leads to it."""
+    path = path.resolve()
+    new = path.with_suffix(".yaml.new")
+    new.touch(mode=0o600)
+    new.write_text(yaml.safe_dump(settings, sort_keys=False), encoding="utf-8")
+    shutil.copymode(path, new)
+    new.replace(path)
+
+
 def write_portable_proxyd_config(
     *,
     config_path: Path,
@@ -1078,6 +1128,11 @@ def write_portable_proxyd_config(
 ) -> Path:
     """Generate portable ~/.sanctum/sanctum-proxy/config.yaml wired to local Rust sanctum-mlx."""
     if config_path.is_file() and not force:
+        _update_local_model_in_proxyd_config(
+            config_path,
+            api_model_name=api_model_name,
+            coder_model_name=coder_model_name,
+        )
         return config_path
     config_path.parent.mkdir(parents=True, exist_ok=True)
     models: list[dict[str, Any]] = [
@@ -1313,6 +1368,7 @@ def build_launchagent_specs(
     ablation_path: Path | None = None,
     prewarm_path: Path | None = None,
     sanctum_bin: str | None = None,
+    tier: str | None = None,
 ) -> list[dict[str, Any]]:
     """Build portable macOS LaunchAgent plists for the full Rust Sanctum Hub stack."""
     bin_dir = home / ".sanctum" / "bin"
@@ -1325,13 +1381,18 @@ def build_launchagent_specs(
         "PATH": f"{bin_dir}:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin",
     }
 
-    # RAM-aware Metal budgets (matching validated 64 GB hub and 16 GB satellite profiles)
-    if ram_gb >= 60:
-        cache_mb, mem_mb, wired_mb, slots = "1024", "26000", "18432", "4"
-    elif ram_gb >= 30:
-        cache_mb, mem_mb, wired_mb, slots = "512", "22000", "16384", "2"
-    else:
+    is_9b = (
+        tier.strip().lower() == "9b"
+        if tier is not None
+        else model_dir.name == dragon_cmd.MODEL_9B.split("/")[-1]
+    )
+    # Fit Metal budgets to both system memory and the installed model tier.
+    if is_9b or ram_gb < 30:
         cache_mb, mem_mb, wired_mb, slots = "512", "10000", "8000", "2"
+    elif ram_gb >= 60:
+        cache_mb, mem_mb, wired_mb, slots = "1024", "26000", "18432", "4"
+    else:
+        cache_mb, mem_mb, wired_mb, slots = "512", "22000", "16384", "2"
 
     mlx_args = [
         str(bin_dir / "sanctum-mlx"),
@@ -1380,7 +1441,7 @@ def build_launchagent_specs(
     }
     if prewarm_path is not None:
         mlx_env["SANCTUM_MLX_PREWARM_FILE"] = str(prewarm_path)
-    if ablation_path is not None and ram_gb >= 30:
+    if ablation_path is not None and ram_gb >= 30 and not is_9b:
         mlx_env["SANCTUM_MLX_ABLATION_DIRS"] = str(ablation_path)
 
     def _plist(
@@ -2188,11 +2249,8 @@ def _can_come_back(seat: str) -> bool:
 
 
 def _save_settings_of_the_proxy(settings: dict[str, Any]) -> None:
-    """Write them in 1 step. The proxy sees by itself that they changed."""
-    path = _settings_of_the_proxy()
-    new = path.with_suffix(".yaml.new")
-    new.write_text(yaml.safe_dump(settings, sort_keys=False), encoding="utf-8")
-    new.replace(path)
+    """The proxy sees by itself that they changed."""
+    _replace_settings(_settings_of_the_proxy(), settings)
 
 
 def name_every_seat() -> bool:
@@ -2360,6 +2418,7 @@ def haus_install(
         folder=model_dir,
         suite=rust_rel["rust_tag"],
         min_macos="" if keep_because else rust_rel["min_macos"],
+        tier="" if skip_model else chosen_tier,
     )
 
     coder_line = (
@@ -2472,6 +2531,9 @@ def haus_install(
             except Exception as exc:
                 console.print(f"[red]Champion LoRA install failed:[/] {exc}")
                 raise typer.Exit(code=1) from exc
+        elif dragon_cmd.load_manifest().get("runtime") == "sanctum-mlx-rust":
+            # Only the 27b tier uses a champion adapter, so remove a stale Rust manifest on 9b.
+            dragon_cmd.manifest_path().unlink(missing_ok=True)
         if coder_model_dir is not None:
             console.print(f"  Ensuring Coder cathedral {dragon_cmd.MODEL_9B} → {coder_model_dir}…")
             try:
@@ -2490,13 +2552,15 @@ def haus_install(
     # Step 4: Portable configs
     console.print("[bold]Step 4.[/] Generating portable proxyd, Castellan, Msg-Bus & hub configs…")
     ensure_hub_instance_yaml(root / "instance.yaml")
-    write_portable_proxyd_config(
-        config_path=root / "sanctum-proxy" / "config.yaml",
-        certs_dir=certs_dir,
-        api_model_name=model_basename,
-        coder_model_name=coder_basename,
-        force=False,
-    )
+    proxy_cfg_path = root / "sanctum-proxy" / "config.yaml"
+    if not skip_model or not proxy_cfg_path.is_file():
+        write_portable_proxyd_config(
+            config_path=proxy_cfg_path,
+            certs_dir=certs_dir,
+            api_model_name=model_basename,
+            coder_model_name=coder_basename,
+            force=False,
+        )
     write_portable_castellan_capacity(
         root / "castellan" / "capacity.yaml",
         ram_gb=ram_gb,
@@ -2522,6 +2586,7 @@ def haus_install(
         coder_model_dir=coder_model_dir,
         ablation_path=ablation_path,
         prewarm_path=prewarm_path,
+        tier=chosen_tier,
     )
     folders = {upkeep.BRAIN: model_dir, "haus.sanctum.mlx-coder": coder_model_dir}
     empty = [label for label in folders if skip_model and not has_local_model(folders, label)]
@@ -2857,6 +2922,69 @@ def haus_seats(
 HEARTBEAT_PAUSES_S = (1, 2, 4, 8)
 
 
+def _boot_id() -> int | None:
+    """Return the seconds of ``kern.boottime``, or ``None`` when macOS gives no answer."""
+    try:
+        done = subprocess.run(
+            [_resolve_executable("sysctl"), "-n", "kern.boottime"],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if done.returncode != 0:
+        return None
+    match = _BOOTTIME_SEC_RE.search(done.stdout)
+    if match is None:
+        return None
+    seconds = int(match.group(1))
+    return seconds if seconds > 0 else None
+
+
+def _install_services_run(state: dict[str, Any]) -> bool:
+    """True when the services that an install waits for answer on this Mac."""
+    return proxyd_health() and (not has_local_model(state) or mlx_health())
+
+
+def _write_boot_ready(root: Path, state: dict[str, Any]) -> bool:
+    """Write ``boot-ready.json`` for this boot once the services that an install waits for run.
+
+    Replaces the file atomically so readers always see a complete JSON object.
+    """
+    if not _install_services_run(state):
+        return False
+    boot_id = _boot_id()
+    if boot_id is None:
+        return False
+    path = root / "state" / "boot-ready.json"
+    try:
+        current = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        current = None
+    if (
+        isinstance(current, dict)
+        and current.get("ready") is True
+        and current.get("boot_id") == boot_id
+    ):
+        return False
+    path.parent.mkdir(parents=True, exist_ok=True)
+    payload = (
+        json.dumps({"ready": True, "boot_id": boot_id, "ts": dt.datetime.now(dt.UTC).isoformat()})
+        + "\n"
+    )
+    tmp = path.with_name(f"{path.name}.new")
+    try:
+        tmp.write_text(payload, encoding="utf-8")
+        tmp.replace(path)
+    except OSError:
+        with contextlib.suppress(OSError):
+            tmp.unlink(missing_ok=True)
+        return False
+    return True
+
+
 @app.command(
     "heartbeat",
     help="Post an R2D2 supervisor cycle heartbeat to chitti (:2188), and do the upkeep of the day.",
@@ -2867,11 +2995,13 @@ def haus_heartbeat() -> None:
     if has_daily_upkeep():
         _forget_old_stops()
         name_every_seat()
+        state = load_rust_state()
         problems = upkeep.run(
             sanctum_root(),
-            has_brain=has_local_model(load_rust_state()),
+            has_brain=has_local_model(state),
             services=_care_for_services,
         )
+        _write_boot_ready(sanctum_root(), state)
     for pause in HEARTBEAT_PAUSES_S:  # after the upkeep, because that can bring chitti back
         if posted:
             break

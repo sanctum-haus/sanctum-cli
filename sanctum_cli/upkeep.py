@@ -53,6 +53,7 @@ AS_ROOT = "sudo launchctl kickstart -k system/"
 
 LOG_BYTES = 10_000_000
 PROXY_LOG_DAYS = 30
+PROXY_JSONL_LOGS = ("token-usage.jsonl", "cloud-proxy-audit.jsonl")
 _PROXY_LOG = re.compile(r"proxyd\.log\.(\d{4}-\d{2}-\d{2})")
 
 
@@ -526,17 +527,59 @@ def cut_if_large(path: Path) -> None:
         _cut(path, info.st_size)
 
 
+def _keep_newest_lines(path: Path) -> None:
+    """Keep the newest whole lines in place, up to 1 quarter of :data:`LOG_BYTES`.
+
+    The proxy keeps the file open for appending, so the file changes in place and is never replaced.
+    """
+    budget = max(1, LOG_BYTES // 4)
+    with os.fdopen(os.open(path, os.O_RDWR | os.O_NOFOLLOW), "r+b") as log:
+        log.seek(0, os.SEEK_END)
+        end = log.tell()
+        if end <= LOG_BYTES:
+            return
+        start = max(0, end - budget)
+        if start > 0:
+            log.seek(start - 1)
+            raw = log.read()
+            nl = raw.find(b"\n")
+            kept = raw[nl + 1 :] if nl != -1 else b""
+        else:
+            log.seek(0)
+            kept = log.read()
+        log.seek(0)
+        log.write(kept)
+        log.flush()
+        os.ftruncate(log.fileno(), len(kept))
+
+
+def trim_if_large(path: Path) -> None:
+    """Shorten this JSONL log in place when it is over 10 MB."""
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return
+    if stat.S_ISREG(info.st_mode) and info.st_size > LOG_BYTES:
+        _keep_newest_lines(path)
+
+
 def _care_for_logs(root: Path, now: dt.datetime) -> str:
-    """Cut each log over 10 MB, and remove the logs that the proxy made more than 30 days ago."""
+    """Cut each log over 10 MB, shorten proxy JSONL logs in place, and remove old daily proxy logs."""
     failed = []
     for path in sorted((root / "logs").glob("*.log")):
         try:
             cut_if_large(path)
         except OSError as exc:
             failed.append(f"{path.name} ({exc.strerror})")
+    proxy_logs = Path.home() / ".openclaw" / "logs"
+    for name in PROXY_JSONL_LOGS:
+        try:
+            trim_if_large(proxy_logs / name)
+        except OSError as exc:
+            failed.append(f"{name} ({exc.strerror})")
     # The proxy also writes 1 file of its own each day, and it never removes one.
     oldest = (now - dt.timedelta(days=PROXY_LOG_DAYS)).date().isoformat()
-    for path in sorted((Path.home() / ".openclaw" / "logs").glob("proxyd.log.*")):
+    for path in sorted(proxy_logs.glob("proxyd.log.*")):
         day = _PROXY_LOG.fullmatch(path.name)
         try:
             if day and day[1] < oldest and stat.S_ISREG(path.lstat().st_mode):
