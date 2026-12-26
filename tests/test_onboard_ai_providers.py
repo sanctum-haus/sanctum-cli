@@ -55,16 +55,15 @@ def _no_live_bridge(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.fixture(autouse=True)
 def _no_real_keychain_write(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Never shell out to ``security`` to write/delete a real Keychain entry.
+    """Never shell out to ``security`` to write a real Keychain entry.
 
-    Stub the LOW-LEVEL keychain-write + trifecta-mirror + revoke seams so even a
+    Stub the LOW-LEVEL keychain-write + trifecta-mirror seams so even a
     test driving the REAL :func:`store_device_secret` never touches the host
     Keychain. A test that wants to observe a seam installs its own recorder over
     these (applied after this fixture, so it wins).
     """
     monkeypatch.setattr("sanctum_cli.commands.onboard._keychain_write", lambda *a, **k: None)
     monkeypatch.setattr("sanctum_cli.commands.onboard._mirror_to_trifecta", lambda **k: None)
-    monkeypatch.setattr("sanctum_cli.commands.onboard._revoke_device_secret", lambda **k: None)
 
 
 # ── Persistence helper (atomic YAML write, mirrors set_device_reference) ──
@@ -582,6 +581,28 @@ def test_enter_never_puts_a_key_in_place_of_a_proxy(
     for kind, port in (("claude", 3456), ("gemini", 8888)):
         empty = f"Empty keeps your own proxy at http://127.0.0.1:{port}."
         assert onboard.what_empty_means(kind) == empty
+
+
+@pytest.mark.parametrize("browser", [False, True])
+def test_the_password_of_an_address_is_on_no_screen(
+    monkeypatch: pytest.MonkeyPatch, companies: Companies, browser: bool
+) -> None:
+    """The setup shows the address in the settings, and httpx writes it into its errors."""
+    address, shown = (f"http://me:{word}@model.example.com:8000" for word in ("s3cret", "***"))
+    refused = _bad(f"Client error '404 Not Found' for url '{address}/v1/models'")
+    monkeypatch.setattr(onboard, "_provider_health", lambda *_: refused)
+    config.ensure()
+    onboard.set_provider_config(
+        claude={"via": "proxy", "endpoint": address}, gemini={"via": "proxy", "proxy_url": address}
+    )
+    said = _in_the_browser(" ", " ") if browser else _in_the_terminal(monkeypatch, *[""] * 4)
+    for kind in ("claude", "gemini"):
+        assert onboard.what_empty_means(kind) == f"Empty keeps your own proxy at {shown}."
+    onboard.set_provider_config(claude={"via": "direct", "endpoint": address})
+    problem = onboard.connect("claude", "sk-ant-good").problem
+    assert problem.startswith(f"no good answer from {shown} (Client error '404 Not Found' for url ")
+    assert said.count(shown) >= 4
+    assert "s3cret" not in said + problem
 
 
 @pytest.mark.parametrize("works", [True, False])

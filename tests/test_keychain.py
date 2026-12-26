@@ -218,7 +218,6 @@ def test_every_part_looks_first_if_the_keychain_is_locked() -> None:
     assert found == {
         ("apple_dev.py", "import_key_cmd", "import"),  # goes to ask_keychain in the next lines
         ("keychain.py", "cmd", "find-generic-password"),  # only looks if it is there
-        ("onboard.py", "subprocess.run", "delete-generic-password"),
         ("uninstall.py", "subprocess.run", "delete-generic-password"),
         ("uninstall.py", "subprocess.run", "find-generic-password"),  # only looks if it is there
     }

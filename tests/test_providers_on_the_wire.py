@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import http.server
 import json
+import re
 import threading
 from typing import TYPE_CHECKING, Any
 
@@ -77,6 +78,15 @@ def test_a_dead_network_is_known_after_seconds_and_not_after_minutes(
     assert [(limit["connect"], limit["read"]) for limit in waits] == [(connect, float(seconds))] * tries
 
 
+@pytest.mark.parametrize("seconds", [300, 600])
+def test_a_long_answer_in_1_piece_is_asked_for(waits: list[dict[str, float]], seconds: int) -> None:
+    """600 seconds is the limit of the SDK itself. With it, the SDK sent nothing: "Streaming is required"."""
+    cfg = config.ClaudeProvider(via="direct", timeout_s=seconds, max_tokens=32_000)
+    with pytest.raises(Exception, match="timed out"):
+        list(ClaudeProvider(cfg, KEY).chat(QUESTION, ChatOpts(stream=False)))
+    assert [limit["read"] for limit in waits] == [float(seconds)] * 3
+
+
 @pytest.fixture
 def google(monkeypatch: pytest.MonkeyPatch) -> Iterator[tuple[str, list[tuple[str, str | None]]]]:
     """A server in the place of Google: its address, and the path and the key of each question."""
@@ -111,16 +121,26 @@ def google(monkeypatch: pytest.MonkeyPatch) -> Iterator[tuple[str, list[tuple[st
     server.server_close()
 
 
-@pytest.mark.parametrize("slash", ["", "/"])
+@pytest.mark.parametrize("for_another_tool", ["", "GOOGLE_GENAI_USE_VERTEXAI", "GOOGLE_GENAI_USE_ENTERPRISE"])
+@pytest.mark.parametrize(
+    ("end", "version"),
+    [("", "v1[a-z]*"), ("/", "v1[a-z]*"), ("/v1", "v1"), ("/v1beta", "v1beta"), ("/v1alpha/", "v1alpha")],
+)
 def test_gemini_asks_the_address_in_the_settings(
-    google: tuple[str, list[tuple[str, str | None]]], slash: str
+    google: tuple[str, list[tuple[str, str | None]]],
+    monkeypatch: pytest.MonkeyPatch,
+    end: str,
+    version: str,
+    for_another_tool: str,
 ) -> None:
-    """With ``via: direct``, the setting ``endpoint`` changed nothing."""
+    """With ``via: direct``, the setting ``endpoint`` changed nothing. Google's pages show it with a version."""
+    if for_another_tool:
+        monkeypatch.setenv(for_another_tool, "true")
     address, seen = google
-    cfg = config.GeminiProvider(via="direct", endpoint=f"{address}{slash}")
+    cfg = config.GeminiProvider(via="direct", endpoint=f"{address}{end}")
     assert list(GeminiProvider(cfg, KEY).chat(QUESTION, ChatOpts(stream=False))) == ["hi"]
     [(path, key)] = seen
-    assert path.endswith("/models/gemini-3.8-flash:generateContent")
+    assert re.fullmatch(f"/{version}/models/gemini-3.8-flash:generateContent", path)
     assert key == KEY
 
 

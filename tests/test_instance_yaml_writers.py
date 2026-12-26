@@ -199,15 +199,12 @@ def test_setup_provider_pane_keeps_the_verified_key_when_routing_cannot_be_saved
     )
     healthy = types.SimpleNamespace(ok=True, detail=None)
     monkeypatch.setattr(onboard, "_provider_health", lambda *_a: healthy)
-    revoked: list[Any] = []
-    monkeypatch.setattr(onboard, "_revoke_device_secret", lambda **k: revoked.append(k))
     res = setup.do_action("provider", "save", {"claude": "k"})
     [(target, body, pointer)] = broken
     assert res["ok"] is False
     said = res["each"]["claude"]["detail"]
     assert said.startswith("the key works and is stored, but routing was not saved: ")
     assert pointer in said
-    assert revoked == []
     _untouched(target, body)
 
 

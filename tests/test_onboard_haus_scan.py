@@ -23,7 +23,6 @@ def _empty_keychain(account: str, service: str) -> str:
 def _no_side_effects(monkeypatch):
     monkeypatch.setattr("sanctum_cli.keychain.read", _empty_keychain)
     monkeypatch.setattr(onboard, "store_device_secret", lambda **k: None)
-    monkeypatch.setattr(onboard, "_revoke_device_secret", lambda **k: None)
     recorded = {}
 
     def fake_set_ref(*, kind, brand, host, keychain_service, keychain_account, path=None):

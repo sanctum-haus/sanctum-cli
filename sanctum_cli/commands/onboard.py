@@ -407,6 +407,9 @@ def _run_data_chapter(
             gone = lost_keys(store)
             if gone and not _new_keys(store, gone, no_open=no_open, yes=yes):
                 return CanaryOutcome.NO_BACKUP
+            if not shutil.which("restic"):  # the store and its keys are here, and the program is gone
+                console.print("\n  [yellow]restic not installed — skipping the backup chapter.[/]")
+                return CanaryOutcome.NO_BACKUP
     except b2.NoAccountYetError:
         console.print("\n  [yellow]No backup yet.[/] The setup goes on without it.")
         return CanaryOutcome.NO_BACKUP
@@ -1349,13 +1352,13 @@ def set_provider_config(
 
 
 def _own_proxy(kind: str, cfg: config.Config) -> str:
-    """The address of the proxy that the settings name for ``kind``, or "" when they name none."""
+    """For a screen: the proxy that the settings name for ``kind``, or "" when they name none."""
     providers = cfg.cli.providers
-    if kind not in providers.model_fields_set:
+    if kind not in providers.model_fields_set or getattr(providers, kind).via != "proxy":
         return ""
-    if kind == "claude":
-        return providers.claude.endpoint if providers.claude.via == "proxy" else ""
-    return providers.gemini.proxy_url if providers.gemini.via == "proxy" else ""
+    return config.redact_password(
+        providers.claude.endpoint if kind == "claude" else providers.gemini.proxy_url
+    )
 
 
 def _run_own_proxy(kind: str, cfg: config.Config) -> Connection | None:
@@ -1367,7 +1370,7 @@ def _run_own_proxy(kind: str, cfg: config.Config) -> Connection | None:
     if health.ok:
         console.print(f"  [green]✓[/] {name} connected (as before)")
         return Connection()
-    why = f"{_own_proxy(kind, cfg)}: {health.detail or 'no response'}"
+    why = f"{_own_proxy(kind, cfg)}: {config.redact_password(health.detail or 'no response')}"
     console.print(
         f"  [yellow]Your proxy does not answer for {name}[/]: {escape(why)}. It stays in your "
         "settings. A key that you give now takes its place."
@@ -1430,7 +1433,7 @@ def _why_not(kind: str, problem: str, settings: dict[str, Any], key: str) -> str
     A company, or a gateway of the user, can quote the ``key`` in its answer. Nobody sees that part.
     """
     company, address = CLOUDS[kind].company, str(settings.get("endpoint") or "").rstrip("/")
-    theirs = "" if address in ("", CLOUDS[kind].address) else address
+    theirs = "" if address in ("", CLOUDS[kind].address) else config.redact_password(address)
     who = theirs or company
     if is_key_problem(problem):
         wait = " (a new one can need 1 minute)" if who == "Google" else ""
@@ -1464,7 +1467,8 @@ def connect(kind: str, key: str, *, only_the_key: bool = False) -> Connection:
         if now.ok:
             return Connection()
         if proxy := _own_proxy(kind, cfg):
-            silent = f"your own proxy at {proxy} does not answer ({now.detail or 'no response'})"
+            why = config.redact_password(now.detail or "no response")
+            silent = f"your own proxy at {proxy} does not answer ({why})"
             how = "A key that you give takes its place"
             if key_on_this_mac(kind):
                 how += ". For the key that is on this Mac, run `sanctum onboard` and choose 2"
@@ -3194,16 +3198,29 @@ def _takes_the_password(
     if not typed and not before:
         console.print(f"  [dim]no password, so {label} is skipped[/]")
         return False
+    if problem := cannot_keep(typed):
+        console.print(f"  [red]✗[/] {label} not paired — {problem}")
+        return False
+    password = typed or before
     works = keep_if_it_works(
-        provider, net=net, service=service, account=account, before=before, password=typed or before
+        provider, net=net, service=service, account=account, before=before, password=password
     )
     if not works:
         stays = "The password on this Mac stays as it is" if before else "Nothing was stored"
         console.print(
-            f"  [red]✗[/] {label} not paired — it did not take the password, or it did not answer. "
-            f"{stays}. `sanctum onboard` asks again."
+            f"  [red]✗[/] {label} not paired — {why_not(provider, password)} {stays}. "
+            "`sanctum onboard` asks again."
         )
     return works
+
+
+def why_not(provider: DeviceProvider, password: str) -> str:
+    """For a refusal. The library for the Orbi writes the password into XML as it is, and an & or a <
+    has a meaning there."""
+    said = "it did not take the password, or it did not answer."
+    if provider.kind == "orbi" and not {"&", "<"}.isdisjoint(password):
+        said += " The & or the < in the password can be the reason."
+    return said
 
 
 def password_on_this_mac(*, service: str, account: str) -> str:
@@ -3212,6 +3229,16 @@ def password_on_this_mac(*, service: str, account: str) -> str:
         return keychain.read(account=account, service=service)
     except KeychainEntryMissingError:
         return ""
+
+
+def cannot_keep(password: str) -> str:
+    """Why the Keychain cannot keep this password. Empty when it can: see :func:`keychain.read`."""
+    if password.isascii() and password.isprintable():
+        return ""
+    return (
+        "Sanctum cannot keep a password with a letter such as é or €. "
+        "Give the device another password, then try again."
+    )
 
 
 def keep_if_it_works(
@@ -3225,21 +3252,12 @@ def keep_if_it_works(
 ) -> bool:
     """Try the admin password of a device, and keep it only when the device takes it.
 
-    The providers read the password from the Keychain, so a new one goes in there before the try.
-    When the try fails, the password from before comes back: a typo, Enter, or a router that is
-    off must not cost the user a password that works. Nothing changes on the device.
+    Until then the Keychain stays as it is. So a typo, Enter, a router that is off, or a page that
+    the user closes during the try cannot cost a password that works. Nothing changes on the device.
     """
-    works = False
-    try:
-        if password != before:
-            store_device_secret(service=service, account=account, secret=password)
-        works = _probe_device(provider, net=net, account=account, service=service, secret=password)
-    finally:  # also when the user stops it with Control-C
-        if not works and password != before:
-            if before:
-                store_device_secret(service=service, account=account, secret=before)
-            else:
-                _revoke_device_secret(service=service, account=account)
+    works = _probe_device(provider, net=net, account=account, service=service, secret=password)
+    if works and password != before:
+        store_device_secret(service=service, account=account, secret=password)
     return works
 
 
@@ -3253,13 +3271,9 @@ def _probe_device(
 ) -> bool:
     """READ-ONLY auth-probe: open an authenticated session, mutate NOTHING.
 
-    Builds Creds under the resolved ``(service, account)`` and calls
-    ``provider.connect``. The REAL providers re-read the password from the
-    Keychain under that ``(service, account)`` (they ignore ``creds.secret`` by
-    design — base.Creds docstring), so the caller MUST have written the password
-    to the Keychain before this is called; ``secret`` is still carried on Creds so
-    a return-convention / test provider that DOES honor it works too. ``connect``
-    opens a session and changes nothing on the box.
+    Builds Creds under the resolved ``(service, account)``, with the password to try
+    in ``secret``, and calls ``provider.connect``. It opens a session and changes
+    nothing on the box, nor in the Keychain.
 
     The probe must POSITIVELY verify auth, not merely that connect did not raise.
     "connect did not raise" is a faithful auth oracle ONLY for a fail-closed
@@ -3278,10 +3292,9 @@ def _probe_device(
     Returns True only on a clean connect AND a positive ``auth_ok`` (when offered),
     False on a :class:`~sanctum_cli.errors.LocalError` — the base class of both
     :class:`~sanctum_cli.devices.base.DeviceError` (wrong password / unreachable
-    box) AND the Keychain errors a provider's ``keychain.read`` can raise — or on a
-    rejected ``auth_ok``, so a rejected probe is reported as a failed pairing rather
-    than crashing onboarding. ``disconnect`` is always called so a connected
-    provider's transport is released.
+    box) — or on a rejected ``auth_ok``, so a rejected probe is reported as a failed
+    pairing rather than crashing onboarding. ``disconnect`` is always called so a
+    connected provider's transport is released.
     """
     from sanctum_cli.devices.base import AuthProbeProvider, Creds
     from sanctum_cli.errors import LocalError
@@ -3310,30 +3323,6 @@ def _probe_device(
         with contextlib.suppress(Exception):
             provider.disconnect()
     return True
-
-
-def _revoke_device_secret(*, service: str, account: str) -> None:
-    """Best-effort rollback of a Keychain entry written for a failed pairing.
-
-    Mirrors ``commands.uninstall.revoke_keychain_entry``: deletes the
-    generic-password entry so a rejected auth-probe persists NOTHING usable. A
-    missing entry or a ``security`` failure is swallowed — this is cleanup on an
-    already-failed path and must never itself raise out of onboarding. The seam is
-    module-level so tests can stub it without shelling out to ``security``.
-    """
-    import subprocess
-
-    from sanctum_cli.keychain import SECURITY_BIN
-
-    if not shutil.which(SECURITY_BIN):
-        return
-    with contextlib.suppress(OSError, subprocess.SubprocessError):
-        subprocess.run(
-            [SECURITY_BIN, "delete-generic-password", "-a", account, "-s", service],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
 
 
 def _run_canary() -> CanaryOutcome:

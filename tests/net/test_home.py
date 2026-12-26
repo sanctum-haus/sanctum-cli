@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import pytest
+
 from sanctum_cli.net.home import (
     ArmorState,
     Health,
@@ -69,6 +71,24 @@ def test_a_check_that_did_not_run_is_named() -> None:
     r = build_home_report(**_ok_inputs(mss=None, armor=None))
     assert r.overall is Overall.UNKNOWN
     assert r.headline.endswith("Not measured: CDN guard, Armor.")
+
+
+@pytest.mark.parametrize(
+    ("state", "overall"),
+    [
+        ("HEALTHY", Overall.GREEN),
+        ("NO_POISON", Overall.GREEN),
+        ("DEGRADED", Overall.DEGRADED),
+        ("LAB", Overall.ATTENTION),
+        ("UNKNOWN", Overall.UNKNOWN),
+        ("FW_UNREACHABLE", Overall.UNKNOWN),
+        ("LOCAL_LAN_DOWN", Overall.UNKNOWN),
+        ("", Overall.UNKNOWN),
+    ],
+)
+def test_an_armor_script_that_could_not_look_measured_nothing(state: str, overall: Overall) -> None:
+    r = build_home_report(**_ok_inputs(armor=ArmorState(state, None, None, "")))
+    assert r.overall is overall
 
 
 def test_half_a_measurement_is_no_all_clear() -> None:

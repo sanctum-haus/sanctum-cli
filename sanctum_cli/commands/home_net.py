@@ -6,6 +6,7 @@ MSS/mtu_probing (never WAN mode / ADMZ).
 
 from __future__ import annotations
 
+import ipaddress
 import json
 import re
 import socket
@@ -22,6 +23,7 @@ from rich.table import Table
 from rich.text import Text
 
 from sanctum_cli import config
+from sanctum_cli.devices.flip import classify_wan_ip
 from sanctum_cli.net.home import (
     ArmorState,
     Health,
@@ -47,6 +49,8 @@ _FW_KEY_CANDIDATES = (
 )
 _MSS_SCRIPT = "/home/pi/.firewalla/config/sanctum-mss-fastly-fix.sh"
 _ARMOR_VERIFY = Path.home() / ".sanctum/bin/singlenat-verify.sh"
+# ip-allow: the range for carriers, not a host address. Many homes share 1 public address there.
+_CARRIER = ipaddress.ip_network("100.64.0.0/10")
 
 
 def _fw_host() -> str:
@@ -124,6 +128,15 @@ def probe_internet() -> InternetPath:
     return InternetPath(fastly, control, detail)
 
 
+def _wan_kind(ip: str) -> str:
+    """Is this address of the Firewalla the public one of the home?"""
+    try:
+        of_the_carrier = ipaddress.ip_address(ip) in _CARRIER
+    except ValueError:
+        return "unknown"
+    return "public_eth" if classify_wan_ip(ip) == "public" and not of_the_carrier else "private"
+
+
 def probe_wan() -> WanPath | None:
     # Prefer singlenat-verify JSON (already SSH'd once, accurate wan_if).
     if _ARMOR_VERIFY.exists():
@@ -139,15 +152,10 @@ def probe_wan() -> WanPath | None:
             if raw.startswith("{"):
                 data = json.loads(raw)
                 wan_if = str(data.get("wan_if") or "") or None
-                pub = str(data.get("fw_wan_ip") or data.get("pub_ip") or "") or None
-                if wan_if and "pppoe" in wan_if:
-                    kind = "pppoe"
-                elif pub and not pub.startswith(("10.", "192.168.", "172.")):
-                    kind = "public_eth"
-                elif pub:
-                    kind = "private"
-                else:
-                    kind = "unknown"
+                wan_ip = str(data.get("fw_wan_ip") or "")
+                pub = wan_ip or str(data.get("pub_ip") or "") or None
+                # not from `pub_ip`: that is the address of the home, also behind 2 routers
+                kind = "pppoe" if wan_if and "pppoe" in wan_if else _wan_kind(wan_ip)
                 detail = f"{kind} · if={wan_if or '-'} · public={pub or '-'}"
                 return WanPath(kind, pub, wan_if, detail)
         except (OSError, subprocess.TimeoutExpired, json.JSONDecodeError):
@@ -178,7 +186,7 @@ def probe_wan() -> WanPath | None:
         m = re.search(r"\beth0:.*inet\s+(\d+\.\d+\.\d+\.\d+)", body, re.S)
         ip = m.group(1) if m else ""
         wan_if = "eth0"
-        kind = "private" if ip.startswith(("10.", "192.168.", "172.")) else "public_eth"
+        kind = _wan_kind(ip)
         pub = pub or ip
     detail = f"{kind} · if={wan_if or '-'} · public={pub or '-'}"
     return WanPath(kind, pub, wan_if, detail)
@@ -186,14 +194,15 @@ def probe_wan() -> WanPath | None:
 
 def probe_mss() -> MssGuard | None:
     code, out = _ssh_fw(
-        "sudo iptables-save -t mangle 2>/dev/null | grep -F 'set-mss 1400' || true; "
+        "if T=$(sudo iptables-save -t mangle 2>/dev/null); then echo TABLE=yes; fi; "
+        "echo \"$T\" | grep -F 'set-mss 1400' || true; "
         "sysctl -n net.ipv4.tcp_mtu_probing 2>/dev/null; "
         "test -x /home/pi/.firewalla/config/sanctum-mss-fastly-fix.sh && echo SCRIPT=yes || echo SCRIPT=no",
         timeout=12,
     )
     if code != 0:  # no key, no answer, or the box refused the key
         return None
-    mss_ok = "set-mss 1400" in out or "--set-mss 1400" in out
+    mss_ok = "set-mss 1400" in out if "TABLE=yes" in out else None
     probing_ok = None
     for line in out.splitlines():
         if line.strip() in {"0", "1", "2"}:
@@ -201,7 +210,7 @@ def probe_mss() -> MssGuard | None:
             break
     script = "SCRIPT=yes" in out
     detail = (
-        f"MSS1400={'yes' if mss_ok else 'no'} · "
+        f"MSS1400={'yes' if mss_ok else 'no' if mss_ok is False else '?'} · "
         f"mtu_probing={'on' if probing_ok else 'off' if probing_ok is False else '?'} · "
         f"persist_script={'yes' if script else 'no'}"
     )
@@ -231,18 +240,19 @@ def probe_armor() -> ArmorState | None:
             pass
     # fallback: light SSH
     code, out = _ssh_fw(
-        "ip -4 addr show pppoe0 eth0 2>/dev/null | head -20; "
-        "ip route show table all 2>/dev/null | grep -E '0\\.0\\.0\\.0/1|128\\.0\\.0\\.0/1' | head -3 || true",
+        "if R=$(ip route show table all 2>/dev/null); then echo ROUTES=yes; fi; "
+        # the whole route: the address of a large network at home can have the text 0.0.0.0/1 in it
+        "echo \"$R\" | grep -qE '(^|[[:space:]])(0|128)[.]0[.]0[.]0/1([[:space:]]|$)' && echo POISON=yes || true",
         timeout=12,
     )
-    if code != 0:
+    if code != 0 or "ROUTES=yes" not in out:
         return None
-    poison = "0.0.0.0/1" in out or "128.0.0.0/1" in out
+    poison = "POISON=yes" in out
     return ArmorState(
-        state="UNKNOWN",
+        state="POISON" if poison else "NO_POISON",
         singlenat=None,
         poison=poison,
-        detail="light SSH probe (verify script missing)" if not poison else "POISON routes present",
+        detail="POISON routes present" if poison else "no poison route (short check: no armor script)",
     )
 
 
@@ -405,7 +415,8 @@ def home_improve(
         raise typer.Exit(0)
 
     code, out = _ssh_fw(remote, timeout=20)
-    if code != 0 or "IMPROVE_DONE" not in out:
+    refused = "set-mss 1400" not in out or re.search(r"(?m)^0\s*$", out)  # 0: mtu_probing is off
+    if code != 0 or "IMPROVE_DONE" not in out or refused:
         console.print(f"[red]✗[/] improve failed (ssh={code})")
         console.print(out[:500])
         raise typer.Exit(1)

@@ -217,6 +217,7 @@ def test_onboard_recap_lists_configured_and_skipped(
     assert "skipped" in out
 
 
+@pytest.mark.usefixtures("restic_is_here")
 def test_onboard_failed_canary_does_not_claim_setup_verified(
     full_instance_yaml: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -404,9 +405,6 @@ def test_interactive_ai_chapter_rejected_key_persists_nothing_and_recap_says_ski
     )
     monkeypatch.setattr(
         "sanctum_cli.commands.onboard.store_device_secret", lambda **k: None
-    )
-    monkeypatch.setattr(
-        "sanctum_cli.commands.onboard._revoke_device_secret", lambda **k: None
     )
 
     # API path → a rejected key → skip Gemini.

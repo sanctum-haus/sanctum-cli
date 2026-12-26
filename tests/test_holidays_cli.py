@@ -193,6 +193,28 @@ class TestHolidaysCliOfflineFile:
         data = yaml.safe_load(target.read_text(encoding="utf-8"))
         assert data["holidays"] == []
 
+    @pytest.mark.parametrize(
+        ("text", "says"),
+        [
+            ("holidays:\n  - { name: Break, start: 2027-02-30 }\n", "day is out of range for month"),
+            ('holidays:\n  - { name: "Break, start: 2027-02-03 }\n', "while scanning a quoted scalar"),
+        ],
+    )
+    @pytest.mark.parametrize("command", ["list", "import"])
+    def test_a_mistake_in_a_calendar_is_no_bug_in_sanctum(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, command: str, text: str, says: str
+    ) -> None:
+        monkeypatch.setattr("sanctum_cli.haus.is_present", lambda _c: False)
+        calendar = tmp_path / "calendar.yaml"
+        calendar.write_text(text, encoding="utf-8")
+        args = ["--file", str(calendar)]
+        if command == "import":
+            args = [str(calendar), "--file", str(tmp_path / "holidays.yaml")]
+        res = runner.invoke(app, ["screen-time", "holidays", command, *args])
+        assert res.exit_code == (4 if command == "list" else 1)
+        assert isinstance(res.exception, SystemExit), res.exception
+        assert says in " ".join(res.output.split())
+
     def test_non_https_url_rejected(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:

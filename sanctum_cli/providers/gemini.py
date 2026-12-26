@@ -12,6 +12,7 @@ from __future__ import annotations
 import base64
 import contextlib
 import json
+import re
 import time
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any, cast
@@ -78,10 +79,13 @@ class GeminiProvider(Provider):
             from google import genai
             from google.genai import types as genai_types
 
+            address, version = self._address(cfg)
             self._client: Any = genai.Client(
+                vertexai=False,  # else GOOGLE_GENAI_USE_VERTEXAI in the shell changes the address
                 api_key=api_key,
                 http_options=genai_types.HttpOptions(
-                    base_url=self._address(cfg),
+                    base_url=address,
+                    api_version=version,
                     timeout=int(cfg.timeout_s * 1000),
                     client_args={"event_hooks": {"request": [self._connect_soon]}},
                 ),
@@ -101,11 +105,17 @@ class GeminiProvider(Provider):
         request.extensions["timeout"]["connect"] = connect_timeout(self._cfg.timeout_s)
 
     @staticmethod
-    def _address(cfg: GeminiProviderConfig) -> str:
-        """The key goes to another address only when the settings say ``via: direct`` themselves.
-        In older ones, ``endpoint`` can be the address of a program of the user. The SDK always gets
-        an address from us: without one, it takes the one in GOOGLE_GEMINI_BASE_URL."""
-        return cfg.endpoint if "via" in cfg.model_fields_set else DEFAULT_DIRECT_ENDPOINT
+    def _address(cfg: GeminiProviderConfig) -> tuple[str, str | None]:
+        """The address, and the version at its end: Google's pages show it with one, and the SDK wants
+        them apart. The key goes to another address only when the settings say ``via: direct``
+        themselves. In older ones, ``endpoint`` can be the address of a program of the user. The SDK
+        always gets an address from us: without one, it takes the one in GOOGLE_GEMINI_BASE_URL."""
+        if "via" not in cfg.model_fields_set:
+            return DEFAULT_DIRECT_ENDPOINT, None
+        address = cfg.endpoint.rstrip("/")
+        httpx.URL(address)  # the SDK reads it only at the first question
+        version = re.search(r"/(v1(?:alpha|beta)?)$", address)
+        return (address[: version.start()], version[1]) if version else (address, None)
 
     @staticmethod
     def _resolve_proxy_url(cfg: GeminiProviderConfig) -> str:

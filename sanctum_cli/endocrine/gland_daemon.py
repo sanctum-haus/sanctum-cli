@@ -40,7 +40,6 @@ import argparse
 import json
 import sys
 import time
-import urllib.request
 
 from sanctum_cli import control_plane
 
@@ -91,8 +90,7 @@ def read_alert_rate_1h(*, timeout: float = 2.0) -> int | None:
     for sev in hot:
         try:
             url = f"{base}/history?severity={sev}&limit=200"
-            with urllib.request.urlopen(url, timeout=timeout) as r:
-                rows = json.loads(r.read())
+            rows = json.loads(control_plane.straight(url, timeout=timeout))
         except Exception:
             return None  # any axis-blind read → honest None, never a partial count
         if not isinstance(rows, list):

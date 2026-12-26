@@ -421,9 +421,9 @@ class SagemcomHubProvider:
     def connect(self, creds: Creds | None) -> None:
         """Open an authenticated SAH session.
 
-        Reads the admin password from the Keychain (the ``creds.secret`` field is
-        ignored on purpose — secrets come from the Keychain, never the caller),
-        builds the client via :func:`_make_client`, and runs the async login.
+        Reads the admin password from the Keychain, builds the client via
+        :func:`_make_client`, and runs the async login. Only the setup gives one in
+        ``creds.secret``: it tries what the user typed before it keeps it.
         Refines ``brand`` to a concrete model when the device advertises one.
         """
         if creds is None:
@@ -440,7 +440,7 @@ class SagemcomHubProvider:
         # the default behavior is unchanged).
         account = creds.username or KEYCHAIN_ACCOUNT
         service = creds.keychain_service or KEYCHAIN_SERVICE
-        password = keychain.read(account=account, service=service)
+        password = creds.secret or keychain.read(account=account, service=service)
         authed = Creds(
             host=creds.host,
             username=creds.username,

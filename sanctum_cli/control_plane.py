@@ -43,14 +43,18 @@ def headers(url: str) -> dict[str, str]:
 
 
 def call(url: str, body: bytes | None = None, *, timeout: float) -> bytes:
-    """Ask a local service, and return its answer. ``body`` is JSON for it.
-
-    Never through a proxy of the shell: it does not reach the 127.0.0.1 of this Mac, and it would
-    read the token.
-    """
-    request = urllib.request.Request(url, data=body, headers=headers(url))
+    """Ask a local service with its token, and return its answer. ``body`` is JSON for it."""
+    request = urllib.request.Request(url, data=body)
+    for name, value in headers(url).items():  # a redirect to another machine does not take it along
+        request.add_unredirected_header(name, value)
     if body is not None:
         request.add_header("Content-Type", "application/json")
-    straight = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-    with straight.open(request, timeout=timeout) as answer:
+    return straight(request, timeout=timeout)
+
+
+def straight(request: urllib.request.Request | str, *, timeout: float) -> bytes:
+    """Never through a proxy of the shell: it does not reach the 127.0.0.1 of this Mac, and it would
+    read the token."""
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    with opener.open(request, timeout=timeout) as answer:
         return bytes(answer.read())

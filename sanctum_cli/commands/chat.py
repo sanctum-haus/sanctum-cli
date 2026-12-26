@@ -22,7 +22,13 @@ import typer
 
 from sanctum_cli import brain, config, haus, proxyd, telemetry
 from sanctum_cli.commands import haus_cmd
-from sanctum_cli.errors import LocalError, ProviderError, UserError, not_plain_text, plain_text
+from sanctum_cli.errors import (
+    LocalError,
+    ProviderError,
+    UserError,
+    not_plain_text,
+    plain_text,
+)
 from sanctum_cli.keychain import KeychainEntryMissingError
 from sanctum_cli.providers import ChatOpts, Message, is_key_problem, is_outage, make_provider
 from sanctum_cli.providers.base import without_the_key
@@ -197,8 +203,9 @@ def say(name: ProviderName, p: Provider, answer: Iterator[str], cfg: config.CliC
 
 
 def _why(p: Provider, exc: Exception) -> str:
-    """The reason of an error. A company, or a gateway, can quote the key in it."""
-    return without_the_key(brain.reason(exc), getattr(p, "_api_key", None))
+    """The reason of an error. A company, or a gateway, can quote the key in it, and httpx quotes the
+    address with its password."""
+    return config.redact_password(without_the_key(brain.reason(exc), getattr(p, "_api_key", None)))
 
 
 def _end_the_line(said_something: bool) -> None:
@@ -307,7 +314,8 @@ def _next_step(provider: ProviderName, problem: str, cfg: config.CliConfig) -> s
         return "run `sanctum doctor` to probe provider health"
     named_by_the_user = haus_cmd.has_daily_upkeep() and not haus_cmd.is_rust_suite_installed()
     if named_by_the_user or not _goes_through_the_proxy(provider, cfg):
-        return f"check that the server at {cfg.providers.mlx_local.endpoint} runs, and read its log"
+        address = config.redact_password(cfg.providers.mlx_local.endpoint)
+        return f"check that the server at {address} runs, and read its log"
     return haus_cmd.next_step_of_the_brain(problem)
 
 

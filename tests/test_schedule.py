@@ -7,7 +7,7 @@ weekend and of the weekdays from noon to noon.
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import date, datetime
 from typing import TYPE_CHECKING
 
 import pytest
@@ -143,6 +143,10 @@ def test_off_is_no_curfew() -> None:
         ({"enabled": True}, "Study period"),
         ({"enabled": True, "until": "2026-12-25"}, "Study period, until 2026-12-25"),
         ({"enabled": True, "until": "2026-12-24"}, None),
+        ({"enabled": True, "until": date(2026, 12, 25)}, "Study period, until 2026-12-25"),
+        ({"enabled": True, "until": datetime(2026, 12, 25, 18, 0)}, "Study period, until 2026-12-25"),
+        ({"enabled": True, "until": datetime(2026, 12, 24, 18, 0)}, None),
+        ({"enabled": True, "until": "25/12/2026"}, "Study period"),
         ({"enabled": False, "until": "2027-06-20"}, None),
         ({}, None),
     ],
@@ -160,6 +164,7 @@ def test_a_study_period_shows_only_while_it_runs(study: dict[str, object], runs:
         ("{ role: child, curfew: 24:00 }", "alex: 1440 is not an hour. Write it like \"21:00\"."),
         ("{ role: child, schedule: { friday: 22:00 } }", "alex: this is not a schedule that screen-time knows."),
         ("{ role: child, schedule: [21, 7] }", "alex: this is not a schedule that screen-time knows."),
+        ("{ role: child, schedule: { weekday: } }", "alex: this is not a schedule that screen-time knows."),
         ("child", "alex: this is not a schedule that screen-time knows."),
     ],
 )
@@ -169,6 +174,16 @@ def test_an_hour_that_cannot_be_read_does_not_hide_the_others(
     out = _run(tmp_path, monkeypatch, f"family:\n  alex: {alex}\n  sam: {{ role: child }}\n", code=1)
     assert _rows(out) == [["sam", "Every day", "07:00", "22:00"]]
     assert says in out
+
+
+def test_a_last_day_that_cannot_be_read_is_named(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The screens close at the hours of the study period for ever then."""
+    study = "{ enabled: true, until: 31/01/2027, curfew: 19:00 }"
+    text = f"family:\n  alex: {{ role: child, schedule: {{ study_mode: {study} }} }}\n"
+    out = _run(tmp_path, monkeypatch, text, code=1)
+    assert _rows(out)[0] == ["alex", "Study period", "07:00", "19:00"]
+    says = "alex: '31/01/2027' is not a date, so the study period does not end. Write it like \"2027-01-31\"."
+    assert says in " ".join(out.split())
 
 
 @pytest.mark.parametrize(
@@ -189,6 +204,10 @@ def test_a_file_without_a_child_or_a_screen(
     ("text", "says"),
     [
         ('family:\n  alex: { role: child, curfew: "21:00 }\n', "could not read"),
+        (  # PyYAML has another error for it
+            "family:\n  alex: { role: child, schedule: { study_mode: { enabled: true, until: 2027-02-30 } } }\n",
+            "devices.yaml: day is out of range for month",
+        ),
         ("", "is not a YAML mapping"),
         ("family: [alex, sam]\n", "`family` in devices.yaml needs a name for each entry"),
     ],

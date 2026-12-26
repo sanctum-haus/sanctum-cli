@@ -19,6 +19,15 @@ STORE = "{repo: /Volumes/Disk/repo, keychain: {service: s, account: a}"
 UI = "`cli.ui` changes nothing: no command reads it."
 MODULES = "`cli.modules` switches nothing off: no command reads it."
 KIND = "`cli.cloud_backup.{}.kind` is {}, but every backup command runs restic."
+RETRIES = "`cli.providers.gemini.max_retries` changes nothing: Gemini gets 1 try."
+ALWAYS = "`cli.providers.mlx_local.always_available` changes nothing: no command reads it."
+RULE = (
+    "`cli.routing.rules[{}]` never counts: only `sanctum chat` reads the rules, its `intent` is always "
+    "`chat`, and it sends no pictures."
+)
+AFTER = (
+    "`cli.routing.rules[{}]` never counts: `cli.routing.rules[{}]` stands before it and fits every question."
+)
 ADDRESS = (
     "`cli.providers.gemini.endpoint` changes nothing without `via`. Add `via: direct` if your key may "
     "go to this address, or `via: proxy` for a program of yours."
@@ -49,6 +58,22 @@ def validate(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         ('{providers: {gemini: {endpoint: "http://127.0.0.1:6543", via: proxy}}}', []),
         ('{providers: {gemini: {endpoint: "http://127.0.0.1:6543", via: direct}}}', []),
         ('{providers: {gemini: {endpoint: "https://generativelanguage.googleapis.com"}}}', []),
+        ("{providers: {gemini: {max_retries: 9}, mlx_local: {always_available: false}}}", [RETRIES, ALWAYS]),
+        ("{routing: {rules: [{when: {intent: chat}, then: gemini}]}}", []),
+        (
+            "{routing: {rules: [{when: {has_image: true}, then: gemini}, {when: {intent: code}, then: claude}]}}",
+            [RULE.format(0), RULE.format(1)],
+        ),
+        (
+            "{routing: {rules: [{when: {intent: chat}, then: gemini}, {when: {}, then: claude},"
+            " {when: {has_image: true}, then: claude}]}}",
+            [AFTER.format(1, 0), AFTER.format(2, 0)],
+        ),
+        (
+            "{routing: {rules: [{when: {intent: code}, then: claude}, {when: {has_image: false}, then: gemini},"
+            " {when: {intent: chat}, then: claude}]}}",
+            [RULE.format(0), AFTER.format(2, 1)],
+        ),
         (f"{{cloud_backup: {{primary: {STORE}}}}}}}", []),
         (f"{{cloud_backup: {{primary: {STORE}, kind: restic}}}}}}", []),
         (f"{{cloud_backup: {{secondary: {STORE}, kind: borg}}}}}}", [KIND.format("secondary", "borg")]),
@@ -59,7 +84,7 @@ def test_a_setting_that_does_nothing_is_named(validate, cli: str, notes: list[st
     said, plain = validate(cli)
     assert said == notes
     assert all(note in plain for note in notes)
-    assert ("nothing" in plain or "restic" in plain) is bool(notes)
+    assert any(word in plain for word in ("nothing", "never", "restic")) is bool(notes)
 
 
 def test_2_providers_reach_a_script_too(validate) -> None:

@@ -55,8 +55,9 @@ class Capability(StrEnum):
 class Creds:
     """How to authenticate to one device.
 
-    ``secret`` is a password/token read from the Keychain at call time (never
-    persisted by sanctum-cli); ``key_path`` is an SSH key path for transports
+    ``secret`` is a password that the setup tries before the Keychain gets it.
+    Without one, a password-auth provider reads the Keychain itself;
+    ``key_path`` is an SSH key path for transports
     that authenticate with a key instead. Exactly which the provider uses is the
     provider's business — both fields are optional so a single shape covers
     password-auth hubs and key-auth firewalls alike.

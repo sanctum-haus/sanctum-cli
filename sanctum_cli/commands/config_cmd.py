@@ -8,7 +8,7 @@ from typing import Annotated
 import typer
 from rich.console import Console
 
-from sanctum_cli import config
+from sanctum_cli import config, router
 from sanctum_cli.commands import chat
 
 console = Console()
@@ -27,6 +27,24 @@ def notes(cfg: config.CliConfig) -> list[str]:
             "`cli.providers.gemini.endpoint` changes nothing without `via`. Add `via: direct` if your "
             "key may go to this address, or `via: proxy` for a program of yours."
         )
+    if "max_retries" in gemini.model_fields_set:
+        said.append("`cli.providers.gemini.max_retries` changes nothing: Gemini gets 1 try.")
+    if "always_available" in cfg.providers.mlx_local.model_fields_set:
+        said.append("`cli.providers.mlx_local.always_available` changes nothing: no command reads it.")
+    fits: int | None = None  # each question of `sanctum chat` is the same for the rules
+    for at, rule in enumerate(cfg.routing.rules):
+        if fits is not None:
+            said.append(
+                f"`cli.routing.rules[{at}]` never counts: `cli.routing.rules[{fits}]` stands before it "
+                "and fits every question."
+            )
+        elif router.matches(rule.when, router.Intent(kind="chat"), []):
+            fits = at
+        else:
+            said.append(
+                f"`cli.routing.rules[{at}]` never counts: only `sanctum chat` reads the rules, its "
+                "`intent` is always `chat`, and it sends no pictures."
+            )
     for name in ("primary", "secondary"):
         store = getattr(cfg.cloud_backup, name, None)
         if store is not None and store.kind != "restic":

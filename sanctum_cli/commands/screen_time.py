@@ -161,7 +161,7 @@ def _resolve_devices_path() -> Path:
 def _load_devices(path: Path) -> dict[str, Any]:
     try:
         data = yaml.safe_load(path.read_text(encoding="utf-8"))
-    except (OSError, yaml.YAMLError) as exc:
+    except (OSError, ValueError, yaml.YAMLError) as exc:  # 2027-02-30 is a ValueError
         raise LocalError(f"could not read {path}: {exc}") from exc
     if not isinstance(data, dict):
         raise LocalError(f"{path} is not a YAML mapping")

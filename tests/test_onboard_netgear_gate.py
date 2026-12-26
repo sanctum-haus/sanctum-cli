@@ -68,7 +68,8 @@ runner = CliRunner()
 # ``security`` flag), a literal ``%``, a space, AND a non-ASCII char.
 # Never test the boundary with a benign value like "hunter2". Authored here, in
 # the TEST, as a different source than any production constant.
-HOSTILE_PASSWORD = "p; rm -rf $HOME `whoami` --update %25 café"
+HOSTILE_ASCII = "p; rm -rf $HOME `whoami` --update %25"
+HOSTILE_PASSWORD = f"{HOSTILE_ASCII} café"
 
 
 # ── Shared isolation: never touch the real Keychain / mirror in the gate body ──
@@ -334,7 +335,8 @@ def test_paired_gate_writes_hostile_password_verbatim_to_keychain_seam(
 ) -> None:
     """Full pairing gate with a hostile password: the value reaches the keychain seam
     verbatim and is NEVER echoed to stdout (masked prompt), and the devices block
-    lands. Exercises the whole interactive gate, not just the leaf seam.
+    lands. Exercises the whole interactive gate, not just the leaf seam. Without the
+    é: the gate refuses that one, because macOS gives it back as hex.
     """
     inst = tmp_path / "instance.yaml"
     inst.write_text("instance:\n  name: X\n  slug: x\n", encoding="utf-8")
@@ -401,16 +403,17 @@ def test_paired_gate_writes_hostile_password_verbatim_to_keychain_seam(
             ["onboard", "--recipe", "family"],
             input="\n\n"  # proceed? / run the real backup now? (defaults)
             "y\n"  # pair the detected hub
-            f"{HOSTILE_PASSWORD}\n",  # the hostile admin password
+            f"{HOSTILE_ASCII}\n",  # the hostile admin password
         )
     out = " ".join(result.stdout.split())
     assert result.exit_code == 0, out
     # The hostile password reached the keychain seam verbatim (the load-bearing tier).
-    assert stored["secret"] == HOSTILE_PASSWORD
+    assert stored["secret"] == HOSTILE_ASCII
+    assert hub.connected_with.secret == HOSTILE_ASCII
     assert stored["service"] == "bell-hub-admin"
     assert stored["account"] == "admin"
     # It was masked — the secret never appears in onboarding output.
-    assert HOSTILE_PASSWORD not in result.stdout
+    assert HOSTILE_ASCII not in result.stdout
     assert "rm -rf" not in result.stdout
     # The devices.hub reference block persisted (genuine probe success).
     data = yaml.safe_load(inst.read_text(encoding="utf-8"))

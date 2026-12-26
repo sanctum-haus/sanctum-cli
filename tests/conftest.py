@@ -277,6 +277,15 @@ def _setup_does_not_offer_the_daily_backup(monkeypatch: pytest.MonkeyPatch) -> N
     monkeypatch.setattr("sanctum_cli.commands.onboard._offer_daily_backup", lambda **_: None)
 
 
+@pytest.fixture
+def restic_is_here(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The setup looks for ``restic`` before the first backup, and GitHub's Macs have none."""
+    which = shutil.which
+    monkeypatch.setattr(
+        shutil, "which", lambda name, *a, **kw: name if name == "restic" else which(name, *a, **kw)
+    )
+
+
 @pytest.fixture(autouse=True)
 def _isolate_mesh_tracker(monkeypatch: pytest.MonkeyPatch) -> None:
     """Keep the mesh tracker default off any LIVE loopback service.

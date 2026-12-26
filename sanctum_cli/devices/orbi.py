@@ -183,9 +183,9 @@ class OrbiProvider:
     def connect(self, creds: Creds | None) -> None:
         """Open an authenticated pynetgear session.
 
-        Reads the admin password from the Keychain (the ``creds.secret`` field is
-        ignored on purpose — secrets come from the Keychain, never the caller),
-        builds the client via :func:`_make_client`, and logs in. Login is
+        Reads the admin password from the Keychain, builds the client via
+        :func:`_make_client`, and logs in. Only the setup gives one in ``creds.secret``: it
+        tries what the user typed before it keeps it. Login is
         BEST-EFFORT: an unreachable / un-authable box leaves ``brand`` as the
         generic ``orbi`` rather than failing the connect (reads degrade to a
         legible :class:`DeviceError`, never a crash at connect). Refines
@@ -206,7 +206,7 @@ class OrbiProvider:
         # the default behavior is unchanged).
         account = creds.username or KEYCHAIN_ACCOUNT
         service = creds.keychain_service or KEYCHAIN_SERVICE
-        password = keychain.read(account=account, service=service)
+        password = creds.secret or keychain.read(account=account, service=service)
         authed = Creds(
             host=creds.host,
             username=creds.username,

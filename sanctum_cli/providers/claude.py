@@ -53,6 +53,11 @@ class ClaudeProvider(Provider):
         self._cfg = cfg
         self._api_key = api_key
         seconds, connect = float(cfg.timeout_s), connect_timeout(cfg.timeout_s)
+        # Before the SDK: with an address that nobody can read, a client that is half there writes a
+        # second error to the screen when Python throws it away.
+        self._http = httpx.Client(
+            base_url=cfg.endpoint, timeout=httpx.Timeout(seconds, connect=connect)
+        )
         if cfg.via == "direct":
             from anthropic import Anthropic, Timeout
 
@@ -67,9 +72,6 @@ class ClaudeProvider(Provider):
             )
         else:
             self._sdk = None
-        self._http = httpx.Client(
-            base_url=cfg.endpoint, timeout=httpx.Timeout(seconds, connect=connect)
-        )
 
     # ─── chat ──────────────────────────────────────────────────────
 
@@ -110,6 +112,7 @@ class ClaudeProvider(Provider):
             model=self._cfg.model,
             messages=anth_msgs,
             max_tokens=max_tokens,
+            timeout=self._sdk.timeout,  # else the SDK refuses a long answer when it is its own default
             **extra,
         )
         self.stop_reason = response.stop_reason

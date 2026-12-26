@@ -4,8 +4,8 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from sanctum_cli import keychain
-from sanctum_cli.errors import UserError
+from sanctum_cli import config, keychain
+from sanctum_cli.errors import UserError, wrong_address
 from sanctum_cli.providers.claude import ClaudeProvider
 from sanctum_cli.providers.gemini import GeminiProvider
 from sanctum_cli.providers.mlx_local import MlxLocalProvider
@@ -23,6 +23,16 @@ def make_provider(name: str, cfg: Providers, api_key: str | None = None) -> Prov
     not three hops deep inside a streaming generator. With ``api_key`` the Keychain stays
     closed: the setup tries a new key before it stores it.
     """
+    try:
+        return _construct(name, cfg, api_key)
+    except Exception as exc:
+        at = f"`cli.providers.{name}` in {config.instance_path()}"
+        if error := wrong_address(exc, name, at):
+            raise error from exc
+        raise
+
+
+def _construct(name: str, cfg: Providers, api_key: str | None) -> Provider:
     if name == "claude":
         if cfg.claude.via == "proxy":
             # A program of the user — no API key needed

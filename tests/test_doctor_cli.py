@@ -241,6 +241,39 @@ def test_a_provider_that_nobody_set_up_is_no_fault(
     assert others == {("REPORTING", "not set up")}
 
 
+@pytest.mark.parametrize("where", ["settings", "shell"])
+def test_1_wrong_address_does_not_hide_the_other_rows(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, where: str
+) -> None:
+    """A / in a password. The report was 1 line, "this is a bug in sanctum", without a row."""
+    wrong = "http://me:s3cret/word@model.example.com:8000"
+    for name in ("no_proxy", "NO_PROXY"):
+        monkeypatch.delenv(name, raising=False)
+    if where == "shell":
+        monkeypatch.setenv("http_proxy", wrong)
+    endpoint = "http://model.example.com:8000" if where == "shell" else wrong
+    settings = tmp_path / "instance.yaml"
+    settings.write_text(
+        "instance: {name: X, slug: x}\n"
+        f'cli: {{providers: {{gemini: {{endpoint: "{endpoint}", via: direct}}, claude: {{via: direct}}}}}}\n',
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("SANCTUM_INSTANCE_FILE", str(settings))
+    monkeypatch.setattr("sanctum_cli.keychain.read", lambda **_k: "a-key")
+    monkeypatch.setattr(doctor.subprocess, "run", _patch_subprocess())
+    monkeypatch.setattr(
+        doctor, "_provider", lambda name, p: p.close() or doctor.ProviderRow(name, "OPERATIONAL", 1, None)
+    )
+    result = runner.invoke(app, ["doctor", "--json"])
+    assert result.exit_code == 0, result.output
+    rows = {row["name"]: row for row in json.loads(result.stdout)["providers"]}
+    assert set(rows) == {"claude", "gemini", "mlx_local"}
+    assert rows["gemini"]["status"] == "UNKNOWN"
+    assert rows["gemini"]["detail"] == "the address of gemini, or of the proxy in your shell, is not valid"
+    assert rows["claude"]["status"] == ("UNKNOWN" if where == "shell" else "OPERATIONAL")
+    assert "s3cret" not in result.output
+
+
 def test_doctor_filters_only_sanctum_prefixed_agents(
     minimal_instance_yaml: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
