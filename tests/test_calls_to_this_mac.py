@@ -10,6 +10,7 @@ import datetime
 import http.server
 import ipaddress
 import os
+import re
 import ssl
 import threading
 import time
@@ -45,6 +46,7 @@ from sanctum_cli.commands import (
     screen_time,
     self_test,
     ship,
+    tailnet,
 )
 from sanctum_cli.devices import firewalla, ha_green, orbi, sagemcom
 from sanctum_cli.devices.base import Creds
@@ -322,6 +324,18 @@ def test_the_sdk_keeps_the_certificates_that_it_knows(
     assert asked
 
 
+def test_tailscale_gets_the_certificates_of_python(
+    certificate: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Homebrew adds those of a company to them. httpx has a list of its own."""
+    theirs = ssl.create_default_context(cafile=str(certificate))
+    monkeypatch.setattr(ssl, "create_default_context", lambda: theirs)
+    with web_server(certificate) as (address, asked):
+        monkeypatch.setattr(tailnet, "_API", address)
+        tailnet._tailscale("GET", "devices", seconds=5)
+    assert asked
+
+
 @pytest.mark.parametrize(
     ("url", "outside"),
     [
@@ -423,3 +437,27 @@ def test_each_call_says_which_way_it_goes() -> None:
     assert silent == []
     assert others == KNOWN
     assert direct == DIRECT
+
+
+def test_each_call_asks_the_way_of_its_own_address() -> None:
+    """The way of another address would give a call of this Mac to the proxy."""
+    alone = set()
+    for path in Path(sanctum_cli.__file__).parent.rglob("*.py"):
+        for function in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if not isinstance(function, ast.FunctionDef):
+                continue
+            ways, words = [], []
+            for call in ast.walk(function):
+                if not isinstance(call, ast.Call):
+                    continue
+                if ast.unparse(call.func) in ("web.way", "way"):
+                    ways.append(ast.unparse(call.args[0]))
+                else:
+                    given = [*call.args, *(word.value for word in call.keywords if word.arg)]
+                    words += [ast.unparse(x) for x in given]
+            for address in ways:
+                own = re.compile(rf"(?<!\w){re.escape(address)}(?!\w)")
+                if not any(own.search(x) and "way(" not in x for x in words):
+                    alone.add(f"{path.name} {function.name}")
+    # They give the client to other functions. `CALLS` has all 3.
+    assert alone == {"bridge_client.py _client", "council.py _client", "tracker.py __init__"}
