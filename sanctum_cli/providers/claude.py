@@ -59,9 +59,10 @@ class ClaudeProvider(Provider):
         self._http = httpx.Client(
             base_url=cfg.endpoint,
             timeout=httpx.Timeout(seconds, connect=connect),
-            mounts=web.DIRECT,
+            **web.way(cfg.endpoint),
         )
         if cfg.via == "direct":
+            import httpx2  # the SDK asks with it, and it also knows the certificates of the Keychain
             from anthropic import Anthropic, DefaultHttpxClient, Timeout
 
             if not api_key:
@@ -72,7 +73,9 @@ class ClaudeProvider(Provider):
                 base_url=cfg.endpoint,
                 timeout=Timeout(seconds, connect=connect),
                 max_retries=cfg.max_retries,
-                http_client=DefaultHttpxClient(mounts=dict.fromkeys(web.DIRECT)),
+                http_client=DefaultHttpxClient(
+                    **web.way(cfg.endpoint, httpx2.create_ssl_context())
+                ),
             )
         else:
             self._sdk = None

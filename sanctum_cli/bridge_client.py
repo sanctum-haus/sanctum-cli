@@ -95,7 +95,9 @@ class BridgeClient:
     def _client(self) -> httpx.Client:
         if self._http is None:
             self._http = httpx.Client(
-                timeout=self._timeout, headers={"User-Agent": USER_AGENT}, mounts=web.DIRECT
+                timeout=self._timeout,
+                headers={"User-Agent": USER_AGENT},
+                **web.way(self.base_url),
             )
         return self._http
 

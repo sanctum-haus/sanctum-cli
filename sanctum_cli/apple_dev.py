@@ -36,7 +36,7 @@ import httpx
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec, utils
 
-from sanctum_cli import browser_lane
+from sanctum_cli import browser_lane, web
 from sanctum_cli.errors import LocalError, NetworkError, ProviderError, UserError
 from sanctum_cli.keychain import ask as ask_keychain
 from sanctum_cli.keychain import must_be_open as keychain_must_be_open
@@ -513,7 +513,7 @@ def asc_request(
         headers["Content-Type"] = "application/json"
 
     owns_client = client is None
-    http = client or httpx.Client(timeout=20.0)
+    http = client or httpx.Client(timeout=20.0, **web.way(url))
     try:
         resp = http.request(method.upper(), url, headers=headers, json=payload, params=params)
     except httpx.HTTPError as exc:
@@ -847,10 +847,11 @@ def screen_time_apple_status(
     base_url: str = DEFAULT_FORCE_FLOW_URL,
     client: httpx.Client | None = None,
 ) -> dict[str, Any]:
+    url = f"{base_url.rstrip('/')}/screen/apple"
     owns = client is None
-    http = client or httpx.Client(timeout=8.0)
+    http = client or httpx.Client(timeout=8.0, **web.way(url))
     try:
-        resp = http.get(f"{base_url.rstrip('/')}/screen/apple")
+        resp = http.get(url)
     except httpx.HTTPError as exc:
         raise NetworkError(f"Could not reach Force Flow at {base_url}: {exc}") from exc
     finally:
@@ -868,10 +869,11 @@ def screen_time_pair(
     base_url: str = DEFAULT_FORCE_FLOW_URL,
     client: httpx.Client | None = None,
 ) -> dict[str, Any]:
+    url = f"{base_url.rstrip('/')}/screen/agent/pairing"
     owns = client is None
-    http = client or httpx.Client(timeout=8.0)
+    http = client or httpx.Client(timeout=8.0, **web.way(url))
     try:
-        resp = http.post(f"{base_url.rstrip('/')}/screen/agent/pairing", json={"device": device})
+        resp = http.post(url, json={"device": device})
     except httpx.HTTPError as exc:
         raise NetworkError(f"Could not reach Force Flow at {base_url}: {exc}") from exc
     finally:
@@ -897,10 +899,11 @@ def screen_time_push(
     payload: dict[str, Any] = {"device": device, "action": action, "reason": reason}
     if minutes is not None:
         payload["minutes"] = minutes
+    url = f"{base_url.rstrip('/')}/screen/apple/push"
     owns = client is None
-    http = client or httpx.Client(timeout=15.0)
+    http = client or httpx.Client(timeout=15.0, **web.way(url))
     try:
-        resp = http.post(f"{base_url.rstrip('/')}/screen/apple/push", json=payload)
+        resp = http.post(url, json=payload)
     except httpx.HTTPError as exc:
         raise NetworkError(f"Could not reach Force Flow at {base_url}: {exc}") from exc
     finally:

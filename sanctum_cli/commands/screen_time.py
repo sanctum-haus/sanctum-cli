@@ -449,7 +449,7 @@ def validate_firewalla_pairing(url: str, token: str, *, timeout: float = 10.0) -
             headers={"Authorization": f"Bearer {token}"},
             timeout=timeout,
             follow_redirects=False,
-            trust_env=web.outside(clean_url),
+            **web.way(clean_url),
         )
     except httpx.HTTPError as exc:
         return PairingResult("unreachable", False, f"bridge unreachable at {url}: {exc}")

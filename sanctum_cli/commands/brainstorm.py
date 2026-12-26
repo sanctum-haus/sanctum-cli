@@ -1446,7 +1446,7 @@ def _probe_seat_health(url: str, verify: ssl.SSLContext | bool) -> Mapping[str, 
     """One fresh proxyd /health "seats" snapshot (None when proxyd is unreachable)."""
     try:
         with httpx.Client(
-            base_url=url, timeout=_http_timeout(HEALTH_PROBE_TIMEOUT_S), verify=verify, mounts=web.DIRECT
+            base_url=url, timeout=_http_timeout(HEALTH_PROBE_TIMEOUT_S), **web.way(url, verify)
         ) as c:
             return _seat_health(c)
     except Exception:
@@ -1502,7 +1502,7 @@ def _summon(
     client_timeout = _http_timeout(max([*budgets.values(), SEAT_TIMEOUT_FLOOR]) + RETRY_BACKOFF_CAP_S + 5)
     try:
         with (
-            httpx.Client(base_url=url, timeout=client_timeout, verify=verify, mounts=web.DIRECT) as client,
+            httpx.Client(base_url=url, timeout=client_timeout, **web.way(url, verify)) as client,
             concurrent.futures.ThreadPoolExecutor(max_workers=max(1, len(chosen))) as pool,
         ):
             health = _seat_health(client)

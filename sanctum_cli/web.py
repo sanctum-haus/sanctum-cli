@@ -7,6 +7,8 @@ and macOS itself sends it past the proxy. httpx and urllib do not.
 
 from __future__ import annotations
 
+import ipaddress
+import socket
 import urllib.request
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit
@@ -14,26 +16,55 @@ from urllib.parse import urlsplit
 if TYPE_CHECKING:
     import ssl
 
-    import httpx
 
-LOOPBACK = frozenset({"127.0.0.1", "::1", "localhost"})
+def _host(url: str) -> str:
+    """Without the dot that a complete name can have at its end."""
+    try:
+        return (urlsplit(url).hostname or "").rstrip(".")
+    except ValueError:  # nobody can read it, and the call itself says so
+        return ""
 
-#: For ``httpx.Client(mounts=...)``: an address that is not here goes the normal way.
-DIRECT: dict[str, httpx.BaseTransport | None] = {
-    "all://127.0.0.1": None,
-    "all://[::1]": None,
-    "all://localhost": None,
-    "all://*.local": None,
-}
+
+def _number(host: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
+    """The address when ``host`` is one, also a short one such as ``127.1``."""
+    try:
+        return ipaddress.ip_address(host)
+    except ValueError:
+        pass
+    try:
+        return ipaddress.IPv4Address(socket.inet_aton(host))
+    except (OSError, ValueError):  # a name
+        return None
+
+
+def this_mac(url: str) -> bool:
+    """Does ``url`` name this Mac itself?"""
+    host = _host(url)
+    number = _number(host)
+    if number is None:
+        return host == "localhost"
+    return number.is_loopback or number.is_unspecified
 
 
 def outside(url: str) -> bool:
-    """May a proxy have the call to ``url``? For ``httpx.get(trust_env=...)`` and its sisters."""
-    try:
-        host = urlsplit(url).hostname or ""
-    except ValueError:  # nobody can read it, and the call itself says so
-        return True
-    return host not in LOOPBACK and not host.endswith(".local")
+    """May a proxy have the call to ``url``?"""
+    host = _host(url)
+    number = _number(host)
+    near = number.is_link_local if number else host.endswith((".local", ".localhost"))
+    return not near and not this_mac(url)
+
+
+def way(url: str, verify: ssl.SSLContext | bool = True, *, direct: bool = False) -> dict[str, Any]:
+    """Each call with httpx takes ``**way(url)``. ``direct`` is for another computer that no proxy
+    can reach, such as the router at home."""
+    if outside(url) and not direct:
+        return {"verify": verify}
+    if url.lower().startswith("https:"):
+        import httpx
+
+        # Without trust_env, httpx forgets the certificates that the shell names. Here it reads them.
+        verify = httpx.create_ssl_context(verify=verify)
+    return {"trust_env": False, "verify": verify}
 
 
 def urlopen(

@@ -306,6 +306,27 @@ def test_creds_both_scopes_ok_stores(monkeypatch: pytest.MonkeyPatch) -> None:
     assert stored == {"id": "id1", "secret": "sec1"}
 
 
+@pytest.mark.parametrize("token", ["", "tok"], ids=["at once", "after the token"])
+def test_creds_without_an_answer_stores_nothing(
+    monkeypatch: pytest.MonkeyPatch, token: str
+) -> None:
+    """And it does not blame the Client ID."""
+    from sanctum_cli.commands import tailnet
+
+    stored: list[object] = []
+    monkeypatch.setattr(tailnet, "_tailscale", lambda *_a, **_k: None)
+    monkeypatch.setattr(tailnet, "_store_creds", lambda *pair: stored.append(pair))
+    if token:
+        monkeypatch.setattr(tailnet, "_mint_oauth_token", lambda *_a: token)
+    res = setup.do_action("tailscale", "creds", {"client_id": "id", "client_secret": "sec"})
+    assert res == {
+        "ok": False,
+        "detail": "could not reach the Tailscale API: check the internet connection, then try "
+        "again. Nothing was stored.",
+    }
+    assert stored == []
+
+
 # ── apply: drives the real command via subprocess ──────────────────────────────
 
 

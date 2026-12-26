@@ -324,7 +324,7 @@ def _fetch_api(path: str, *, url: str | None = None, token: str | None = None) -
             transport=_ha_transport(),
             timeout=_HTTP_TIMEOUT_S,
             follow_redirects=False,
-            mounts=web.DIRECT,
+            **web.way(base),
         ) as client:
             resp = client.get(
                 f"{base}{safe_path}",
@@ -376,7 +376,7 @@ def _get_api_json_strict(path: str) -> dict[str, Any] | None:
             transport=_ha_transport(),
             timeout=_HTTP_TIMEOUT_S,
             follow_redirects=False,
-            mounts=web.DIRECT,
+            **web.way(base),
         ) as client:
             resp = client.get(
                 f"{base}{safe_path}",

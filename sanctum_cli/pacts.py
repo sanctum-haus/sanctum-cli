@@ -698,9 +698,7 @@ def _ha_headers() -> dict[str, str]:
 
 
 def _call(method: str, url: str, headers: dict[str, str], body: Any = None) -> httpx.Response:
-    return httpx.request(
-        method, url, headers=headers, json=body, timeout=10.0, trust_env=web.outside(url)
-    )
+    return httpx.request(method, url, headers=headers, json=body, timeout=10.0, **web.way(url))
 
 
 def restore_pact_baseline(pact: UlyssesPact, *, dry_run: bool = False) -> dict[str, Any]:

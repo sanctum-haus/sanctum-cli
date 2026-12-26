@@ -7,7 +7,7 @@ import time
 import urllib.error
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from sanctum_cli.net.detect import Runner
@@ -63,9 +63,15 @@ def _link_speed_text() -> str:
     return ethtool or out
 
 
+def _open(request: urllib.request.Request | str, timeout: float) -> Any:
+    """These checks are about this network, and a proxy would answer for its own."""
+    direct = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    return direct.open(request, timeout=timeout)
+
+
 def _http_text(url: str, timeout: int = 8) -> str:
     try:
-        with urllib.request.urlopen(url, timeout=timeout) as r:
+        with _open(url, timeout) as r:
             raw: bytes = r.read(256)
             return raw.decode("utf-8", "replace").strip()
     except (urllib.error.URLError, OSError, ValueError):
@@ -73,10 +79,9 @@ def _http_text(url: str, timeout: int = 8) -> str:
 
 
 def real_http(url: str, timeout: int = 5) -> tuple[int, str]:
-    """Ask the router of this network. A proxy would ask the one in its own network."""
-    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    """Ask the router of this network."""
     try:
-        with opener.open(url, timeout=timeout) as r:
+        with _open(url, timeout) as r:
             body = r.read(4096).decode("utf-8", "replace")
             return (getattr(r, "status", 200), _title(body))
     except (urllib.error.URLError, OSError, ValueError):
@@ -384,7 +389,7 @@ def _one_stream_mbps(url: str, deadline: float) -> float | None:
     try:
         start = time.monotonic()
         total = 0
-        with urllib.request.urlopen(req, timeout=min(_STREAM_TIMEOUT, budget)) as r:
+        with _open(req, min(_STREAM_TIMEOUT, budget)) as r:
             while True:
                 if time.monotonic() >= deadline:
                     break

@@ -42,7 +42,7 @@ from typing import TYPE_CHECKING, Any, TypeVar
 
 import httpx
 
-from sanctum_cli import keychain
+from sanctum_cli import keychain, web
 from sanctum_cli.devices import registry
 from sanctum_cli.devices.base import (
     Capability,
@@ -354,7 +354,9 @@ def _default_sah_post(url: str, data: str) -> str:
     """POST an unauthenticated SAH JSON-req; return the body (or "" on any error)."""
     try:
         # The router of this network: a proxy would ask the one in its own network.
-        resp = httpx.post(url, content=data, timeout=_FINGERPRINT_TIMEOUT_S, trust_env=False)
+        resp = httpx.post(
+            url, content=data, timeout=_FINGERPRINT_TIMEOUT_S, **web.way(url, direct=True)
+        )
     except (httpx.HTTPError, OSError):
         return ""
     return resp.text

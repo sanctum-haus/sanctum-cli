@@ -34,7 +34,7 @@ HTTP_TIMEOUT_S = 2.0
 def _probe(url: str) -> tuple[bool, int | None, str | None]:
     try:
         t0 = time.perf_counter_ns()
-        r = httpx.get(f"{url}/v1/models", timeout=HTTP_TIMEOUT_S, trust_env=web.outside(url))
+        r = httpx.get(f"{url}/v1/models", timeout=HTTP_TIMEOUT_S, **web.way(url))
         latency = (time.perf_counter_ns() - t0) // 1_000_000
         if r.status_code == 200:
             return True, int(latency), None

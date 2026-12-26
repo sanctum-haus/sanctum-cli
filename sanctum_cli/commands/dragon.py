@@ -244,7 +244,7 @@ def _download_and_verify_bundle(
         zip_path = tmp_dir / "sanctum-dragon-guest.zip"
         with (
             httpx.Client(
-                timeout=300.0, follow_redirects=True, transport=transport, trust_env=True
+                timeout=300.0, follow_redirects=True, transport=transport, **web.way(url)
             ) as client,
             client.stream("GET", url) as resp,
         ):
@@ -321,9 +321,10 @@ def _ensure_venv(target_dir: Path) -> Path:
 
 
 def _dragon_health(port: int = DEFAULT_DRAGON_PORT) -> dict[str, Any] | None:
+    url = f"http://127.0.0.1:{port}/health"
     try:
-        with httpx.Client(timeout=1.5, mounts=web.DIRECT) as client:
-            r = client.get(f"http://127.0.0.1:{port}/health")
+        with httpx.Client(timeout=1.5, **web.way(url)) as client:
+            r = client.get(url)
             if r.status_code == 200:
                 data = r.json()
                 return data if isinstance(data, dict) else {"status": "ok"}

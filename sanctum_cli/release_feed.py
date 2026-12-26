@@ -12,7 +12,7 @@ from typing import Any
 
 import httpx
 
-from sanctum_cli import config, hive_pulse
+from sanctum_cli import config, hive_pulse, web
 
 TIMEOUT_S = 10.0
 # Python refuses to read a number of more than 4300 digits, so a part has 9 at most.
@@ -27,7 +27,7 @@ def read(*, transport: httpx.BaseTransport | None = None) -> dict[str, Any]:
     """The content of the feed. Raises :class:`FeedError` when there is none."""
     url = f"{hive_pulse._endpoint()}/latest.json"
     try:
-        with httpx.Client(timeout=TIMEOUT_S, transport=transport) as client:
+        with httpx.Client(timeout=TIMEOUT_S, transport=transport, **web.way(url)) as client:
             response = client.get(url)
     except Exception as exc:  # whatever went wrong, the user must read it
         why = config.redact_password(str(exc))

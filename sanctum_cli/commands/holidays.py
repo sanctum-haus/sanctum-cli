@@ -560,7 +560,7 @@ def load_calendar_source(
                 headers={"User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) Sanctum/1.0"},
                 follow_redirects=True,
                 timeout=20.0,
-                trust_env=True,
+                **web.way(url),
             )
         except httpx.HTTPError as exc:
             raise LocalError(f"failed to fetch {url}: {exc}") from exc
@@ -704,7 +704,7 @@ def _fetch_live_entries() -> list[HolidayEntry] | None:
     headers = {"Authorization": f"Bearer {token}"} if token else {}
     try:
         resp = httpx.get(
-            f"{url}/screen/holidays", headers=headers, timeout=5.0, trust_env=web.outside(url)
+            f"{url}/screen/holidays", headers=headers, timeout=5.0, **web.way(url)
         )
     except httpx.HTTPError:
         return None
@@ -744,7 +744,7 @@ def _api_add_entry(entry: HolidayEntry) -> None:
         headers={"Authorization": f"Bearer {token}"},
         json=entry.to_dict(),
         timeout=10.0,
-        trust_env=web.outside(url),
+        **web.way(url),
     )
     if resp.status_code not in (200, 201):
         raise LocalError(f"POST /screen/holidays failed (HTTP {resp.status_code}): {resp.text}")
@@ -761,7 +761,7 @@ def _api_remove_entry(name: str) -> None:
         f"{url}/screen/holidays/{quote(name, safe='')}",
         headers={"Authorization": f"Bearer {token}"},
         timeout=10.0,
-        trust_env=web.outside(url),
+        **web.way(url),
     )
     if resp.status_code not in (200, 204):
         raise LocalError(f"DELETE /screen/holidays failed (HTTP {resp.status_code}): {resp.text}")

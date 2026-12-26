@@ -20,7 +20,7 @@ from typing import TYPE_CHECKING, Any
 
 import httpx
 
-from sanctum_cli import proxyd
+from sanctum_cli import proxyd, web
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
@@ -113,7 +113,9 @@ def ask(*, timeout_s: float, transport: httpx.BaseTransport | None = None) -> An
     started = time.monotonic()
     try:
         with httpx.Client(
-            timeout=timeout_s, verify=proxyd.verify(), transport=transport, trust_env=False
+            timeout=timeout_s,
+            transport=transport,
+            **web.way(chat_url(), proxyd.verify(), direct=True),
         ) as client:
             response = client.post(
                 chat_url(),

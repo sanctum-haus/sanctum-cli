@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
+import io
 import plistlib
+import urllib.error
+from email.message import Message
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 from typer.testing import CliRunner
@@ -36,6 +40,13 @@ def test_cli_only_not_applicable(monkeypatch, tmp_path):
     report = su.check_wave1()
     assert report.applicable is False
     assert report.ok is True
+
+
+def test_a_service_that_wants_a_token_is_there(monkeypatch):
+    url = "http://127.0.0.1:2188/fluid"
+    refusal = urllib.error.HTTPError(url, 401, "Unauthorized", Message(), io.BytesIO(b"a token"))
+    monkeypatch.setattr(su.web, "urlopen", Mock(side_effect=refusal))
+    assert su._http_status(url) == 401 and refusal.closed
 
 
 def test_wave1_fail_when_user_missing(monkeypatch):

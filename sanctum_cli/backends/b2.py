@@ -46,7 +46,7 @@ from rich.panel import Panel
 from rich.prompt import Confirm, Prompt
 from rich.table import Table
 
-from sanctum_cli import config, keychain
+from sanctum_cli import config, keychain, web
 from sanctum_cli.errors import LocalError, SanctumError, UserError
 
 console = Console()
@@ -153,7 +153,10 @@ def _b2_authorize(key_id: str, app_key: str) -> _B2AuthResult:
     """Probe B2 with keyID:appKey. Returns the account-level apiUrl."""
     try:
         r = httpx.get(
-            B2_AUTH_URL, auth=(key_id, app_key), timeout=B2_HTTP_TIMEOUT_S
+            B2_AUTH_URL,
+            auth=(key_id, app_key),
+            timeout=B2_HTTP_TIMEOUT_S,
+            **web.way(B2_AUTH_URL),
         )
     except httpx.HTTPError as exc:
         msg = f"B2 authorize-account network failure: {exc}"
@@ -181,7 +184,12 @@ def _b2_post(
     """1 call to the B2 API."""
     # Re-auth to get a session token (the GET above doesn't expose it cleanly across SDK versions).
     try:
-        r0 = httpx.get(B2_AUTH_URL, auth=(key_id, app_key), timeout=B2_HTTP_TIMEOUT_S)
+        r0 = httpx.get(
+            B2_AUTH_URL,
+            auth=(key_id, app_key),
+            timeout=B2_HTTP_TIMEOUT_S,
+            **web.way(B2_AUTH_URL),
+        )
         r0.raise_for_status()
     except httpx.HTTPError as exc:
         msg = f"B2 re-auth failed: {exc}"
@@ -190,12 +198,14 @@ def _b2_post(
     if not token:
         msg = "B2 authorize response missing authorizationToken"
         raise LocalError(msg)
+    url = f"{auth.api_url}/b2api/v3/{call}"
     try:
         return httpx.post(
-            f"{auth.api_url}/b2api/v3/{call}",
+            url,
             headers={"Authorization": token},
             json={"accountId": auth.account_id, **body},
             timeout=B2_HTTP_TIMEOUT_S,
+            **web.way(url),
         )
     except httpx.HTTPError as exc:
         msg = f"B2 {call} network failure: {exc}"

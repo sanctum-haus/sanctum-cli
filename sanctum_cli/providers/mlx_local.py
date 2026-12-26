@@ -99,10 +99,8 @@ class MlxLocalProvider(Provider):
             base_url=cfg.endpoint,
             timeout=httpx.Timeout(float(cfg.timeout_s), connect=connect_timeout(cfg.timeout_s)),
             headers=headers,
-            verify=verify,
             follow_redirects=False,
-            trust_env=not is_proxy,
-            mounts=web.DIRECT,
+            **web.way(cfg.endpoint, verify, direct=is_proxy),
         )
 
     def _body(self, messages: list[Message], opts: ChatOpts) -> dict[str, Any]:

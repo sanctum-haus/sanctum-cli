@@ -335,23 +335,19 @@ def receive_parcel(
             f"{destination} already exists",
             fix="move that file aside, then receive again",
         )
-    own_client = client is None
-    http = client if client is not None else httpx.Client(
-        follow_redirects=False, timeout=120.0, mounts=web.DIRECT
-    )
-    try:
-        last: SanctumError | None = None
-        for url in allowed:
-            try:
-                return _fetch(http, url, parcel, destination)
-            except (NetworkError, LocalError) as exc:
-                last = exc
-        if last is None:
-            raise LocalError("parcel was not fetched")
-        raise last
-    finally:
-        if own_client:
-            http.close()
+    last: SanctumError | None = None
+    for url in allowed:
+        http = client or httpx.Client(follow_redirects=False, timeout=120.0, **web.way(url))
+        try:
+            return _fetch(http, url, parcel, destination)
+        except (NetworkError, LocalError) as exc:
+            last = exc
+        finally:
+            if client is None:
+                http.close()
+    if last is None:
+        raise LocalError("parcel was not fetched")
+    raise last
 
 
 def _fetch(http: httpx.Client, url: str, parcel: FileParcel, destination: Path) -> Path:

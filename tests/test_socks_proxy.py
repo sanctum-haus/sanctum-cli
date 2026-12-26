@@ -11,6 +11,7 @@ import pytest
 
 from sanctum_cli import config
 from sanctum_cli.commands import tailnet
+from sanctum_cli.errors import NetworkError
 from sanctum_cli.providers.base import ChatOpts, Message, Provider
 from sanctum_cli.providers.claude import ClaudeProvider
 from sanctum_cli.providers.gemini import GeminiProvider
@@ -18,7 +19,6 @@ from sanctum_cli.providers.gemini import GeminiProvider
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
 
-NAMES = ("all_proxy", "ALL_PROXY", "http_proxy", "HTTP_PROXY", "https_proxy", "HTTPS_PROXY")
 MODELS = "http://models.example"
 
 
@@ -47,8 +47,6 @@ def asked(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[tuple[str, int]]]:
     server = socketserver.ThreadingTCPServer(("127.0.0.1", 0), _Socks)
     server.asked = []  # type: ignore[attr-defined]
     threading.Thread(target=server.serve_forever, daemon=True).start()
-    for name in (*NAMES, "no_proxy", "NO_PROXY"):
-        monkeypatch.delenv(name, raising=False)
     for name in ("all_proxy", "https_proxy"):
         monkeypatch.setenv(name, f"socks5h://127.0.0.1:{server.server_address[1]}")
     yield server.asked  # type: ignore[attr-defined]
@@ -64,7 +62,8 @@ def test_a_call_goes_through_it(asked: list[tuple[str, int]]) -> None:
 def test_tailscale_gets_its_call_through_it(asked: list[tuple[str, int]]) -> None:
     """urllib speaks HTTP to such a proxy, and `tailnet creds` then blamed the client ID."""
     assert tailnet._api_request("GET", "tailnet/-/devices", "a-token") == (0, "")
-    assert tailnet._mint_oauth_token("id", "secret") is None
+    with pytest.raises(NetworkError):
+        tailnet._mint_oauth_token("id", "secret")
     assert asked == [("api.tailscale.com", 443)] * 2
 
 

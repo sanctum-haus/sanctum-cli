@@ -207,7 +207,7 @@ def _fetch_bridge_json(
     safe_path = _encode_path(path)
     try:
         with httpx.Client(
-            transport=_bridge_transport(), timeout=_HTTP_TIMEOUT_S, mounts=web.DIRECT
+            transport=_bridge_transport(), timeout=_HTTP_TIMEOUT_S, **web.way(base)
         ) as client:
             resp = client.get(
                 f"{base}{safe_path}",
@@ -258,7 +258,7 @@ def _get_bridge_json_strict(path: str) -> dict[str, Any] | None:
     safe_path = _encode_path(path)
     try:
         with httpx.Client(
-            transport=_bridge_transport(), timeout=_HTTP_TIMEOUT_S, mounts=web.DIRECT
+            transport=_bridge_transport(), timeout=_HTTP_TIMEOUT_S, **web.way(base)
         ) as client:
             resp = client.get(
                 f"{base}{safe_path}",
@@ -300,13 +300,14 @@ def _post_bridge_json(path: str, body: dict[str, Any]) -> dict[str, Any] | None:
         return None
     # Own the encoding at the boundary (exactly once) — same contract as the GET
     # seam: a '%'-bearing policy id in a mutate path must address the right policy.
+    base = _bridge_url()
     safe_path = _encode_path(path)
     try:
         with httpx.Client(
-            transport=_bridge_transport(), timeout=_HTTP_TIMEOUT_S, mounts=web.DIRECT
+            transport=_bridge_transport(), timeout=_HTTP_TIMEOUT_S, **web.way(base)
         ) as client:
             resp = client.post(
-                f"{_bridge_url()}{safe_path}",
+                f"{base}{safe_path}",
                 headers={"Authorization": f"Bearer {token}"},
                 json=body,
             )

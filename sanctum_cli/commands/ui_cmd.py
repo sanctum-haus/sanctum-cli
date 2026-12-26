@@ -44,9 +44,10 @@ DEFAULT_UI_PORT = 1119
 
 
 def _fetch_castellan_status() -> dict[str, Any] | None:
+    url = "http://127.0.0.1:2189/status"
     try:
-        with httpx.Client(timeout=1.5, mounts=web.DIRECT) as client:
-            r = client.get("http://127.0.0.1:2189/status")
+        with httpx.Client(timeout=1.5, **web.way(url)) as client:
+            r = client.get(url)
             if r.status_code == 200:
                 data = r.json()
                 return data if isinstance(data, dict) else None

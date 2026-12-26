@@ -31,6 +31,7 @@ dependencies = [
   "platformdirs>=4.16.0",
   "httpx[socks]>=0.29.0",  # a shell can name a SOCKS proxy, as `ssh -D` gives one
   "anthropic>=2.24.0",
+  "httpx2>=2.18.2",  # the client of the 2 lines around it, and providers/claude.py builds one
   "google-genai>=3.12.0",
   # Production signing for the champion mesh (Ed25519 + SLH-DSA composite).
   # Previously resolved only transitively via google-genai; the mesh makes it a
@@ -157,7 +158,7 @@ ignore_missing_imports = true
 # marker and no stubs. It is imported lazily inside orbi._make_client and wrapped
 # behind the typed DeviceProvider surface, so treat it as untyped.
 [[tool.mypy.overrides]]
-module = "pynetgear.*"
+module = ["pynetgear.*", "requests.*"]
 ignore_missing_imports = true
 
 # ─── pytest ──────────────────────────────────────────────────────────

@@ -123,6 +123,7 @@ def test_pairing_rejects_non_http_and_userinfo_and_disables_redirects(
             "timeout": 10.0,
             "follow_redirects": False,
             "trust_env": False,
+            "verify": True,
         }
     ]
 

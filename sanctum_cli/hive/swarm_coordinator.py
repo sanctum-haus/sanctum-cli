@@ -53,7 +53,7 @@ from sanctum_cli.hive.swarm_types import (
     WorkResult,
     sha256_canonical,
 )
-from sanctum_cli.web import DIRECT
+from sanctum_cli.web import way
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Mapping, Sequence
@@ -960,7 +960,7 @@ class HttpSwarmClient:
                 timeout=self._timeout,
                 headers=self._headers,
                 transport=self._transport,
-                mounts=DIRECT,
+                **way(url),
             ) as client:
                 resp = client.request(method, url, json=dict(json_body) if json_body is not None else None)
         except httpx.HTTPError as exc:

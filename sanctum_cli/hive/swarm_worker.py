@@ -133,7 +133,7 @@ class LocalMlxInferenceBackend:
         t0 = time.monotonic()
         try:
             with httpx.Client(
-                verify=self._build_ssl_context(), timeout=self._timeout, mounts=web.DIRECT
+                timeout=self._timeout, **web.way(self._endpoint, self._build_ssl_context())
             ) as client:
                 resp = client.post(
                     self._endpoint,

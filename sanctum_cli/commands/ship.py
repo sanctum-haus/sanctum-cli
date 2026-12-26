@@ -24,11 +24,11 @@ from __future__ import annotations
 import shlex
 import subprocess
 import urllib.error
-import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
+import httpx
 from rich.console import Console
 from rich.table import Table
 from rich.text import Text
@@ -160,11 +160,10 @@ def _docs_resolves(url: str) -> bool:
     if not url.startswith(("http://", "https://")):
         return Path(url).is_file()
     try:
-        req = urllib.request.Request(url, method="HEAD")
-        with urllib.request.urlopen(req, timeout=2.0) as resp:
-            return bool(cast("int", resp.status) < 400)
-    except (urllib.error.URLError, urllib.error.HTTPError, OSError):
+        answer = httpx.head(url, timeout=2.0, follow_redirects=True, **web.way(url))
+    except (httpx.HTTPError, httpx.InvalidURL, OSError, ValueError):
         return False
+    return answer.status_code < 400
 
 
 def _demo_exits_zero(demo: str) -> bool:

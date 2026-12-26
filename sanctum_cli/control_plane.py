@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import os
 import urllib.error
-import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -36,11 +35,7 @@ def token() -> str | None:
 
 def headers(url: str) -> dict[str, str]:
     """The header for a call to ``url``. Another machine never gets the token of this Mac."""
-    try:
-        host = urllib.parse.urlsplit(url).hostname
-    except ValueError:
-        return {}
-    known = token() if host in web.LOOPBACK else None
+    known = token() if web.this_mac(url) else None
     return {"Authorization": f"Bearer {known}"} if known else {}
 
 

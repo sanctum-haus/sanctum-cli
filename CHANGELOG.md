@@ -14,9 +14,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - **A proxy in the shell or in the settings of macOS does not stop the services of this Mac.** Sanctum asks
-  them directly now, and also a device whose name ends in `.local`. The internet goes through the proxy.
+  them directly now, and also your router and a device whose name ends in `.local`. The internet goes
+  through the proxy. Only `sanctum net home` asks for your public address and your speed directly.
 - **Models, the update check and `sanctum tailnet` work with a SOCKS proxy in the shell,** as `ssh -D` gives
-  one. Before, each of them stopped with an error.
+  one. Models and the update check stopped with an error, and `sanctum tailnet` failed or went past it.
+- **`sanctum tailnet` and `sanctum setup` say when Tailscale does not answer.** They blamed the client ID or
+  the credential.
 - **`sanctum doctor` counts the separate service user in its last line.** It could say FAILED, and "0 failed"
   below it. `sanctum doctor --json` has it as `service_user`.
 

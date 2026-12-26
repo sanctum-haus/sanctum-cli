@@ -521,7 +521,7 @@ def sse_text_delta(line: str) -> str | None:
 
 def _client(seconds: float) -> httpx.Client:
     return httpx.Client(
-        timeout=httpx.Timeout(seconds, connect=10.0), verify=proxyd.verify(), mounts=web.DIRECT
+        timeout=httpx.Timeout(seconds, connect=10.0), **web.way(_proxyd_url(), proxyd.verify())
     )
 
 

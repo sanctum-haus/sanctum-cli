@@ -29,7 +29,7 @@ from typing import Any
 
 import httpx
 
-from sanctum_cli import __version__, config
+from sanctum_cli import __version__, config, web
 from sanctum_cli.mesh.metrics import detect_chip, detect_country, detect_os, detect_ram_gb
 
 DEFAULT_HIVE_ENDPOINT = "https://hive.sanctum.run"
@@ -175,7 +175,7 @@ def verify_seal_remote(
 ) -> dict[str, Any]:
     """Verify any Sovereign Seal claim code via GET /verify-seal (zero PII)."""
     endpoint = _endpoint()
-    with httpx.Client(timeout=ANALYTICS_TIMEOUT_S, transport=transport) as client:
+    with httpx.Client(timeout=ANALYTICS_TIMEOUT_S, transport=transport, **web.way(endpoint)) as client:
         r = client.get(f"{endpoint}/verify-seal", params={"code": claim_code.strip().upper()})
         data = r.json()
         return data if isinstance(data, dict) else {"ok": False, "valid": False}
@@ -326,7 +326,7 @@ def join_hive(
 
     resp_data: dict[str, Any] = {"ok": False}
     try:
-        with httpx.Client(timeout=PULSE_TIMEOUT_S, transport=transport) as client:
+        with httpx.Client(timeout=PULSE_TIMEOUT_S, transport=transport, **web.way(endpoint)) as client:
             r = client.post(f"{endpoint}/pulse", json=payload, headers=headers)
             if r.status_code == 200:
                 resp_data = r.json()
@@ -370,7 +370,7 @@ def leave_hive(*, transport: httpx.BaseTransport | None = None) -> dict[str, Any
 
     if isinstance(node_id, str) and len(node_id) >= 16:
         try:
-            with httpx.Client(timeout=PULSE_TIMEOUT_S, transport=transport) as client:
+            with httpx.Client(timeout=PULSE_TIMEOUT_S, transport=transport, **web.way(endpoint)) as client:
                 r = client.delete(f"{endpoint}/pulse/{node_id}")
                 if r.status_code == 200:
                     removed = bool(r.json().get("removed", False))
@@ -411,7 +411,7 @@ def maybe_heartbeat(
         onboard_completed=bool(state.get("onboard_completed")),
     )
     try:
-        with httpx.Client(timeout=PULSE_TIMEOUT_S, transport=transport) as client:
+        with httpx.Client(timeout=PULSE_TIMEOUT_S, transport=transport, **web.way(endpoint)) as client:
             r = client.post(f"{endpoint}/pulse", json=payload)
             if r.status_code == 200:
                 state["node_id"] = node_id
@@ -474,7 +474,7 @@ def maybe_check_update(
     endpoint = _endpoint()
     os_family = "macos" if sys.platform == "darwin" else platform.system().lower() or "unknown"
     try:
-        with httpx.Client(timeout=UPDATE_CHECK_TIMEOUT_S, transport=transport) as client:
+        with httpx.Client(timeout=UPDATE_CHECK_TIMEOUT_S, transport=transport, **web.way(endpoint)) as client:
             r = client.get(
                 f"{endpoint}/latest.json",
                 params={"v": cur, "os": os_family},
@@ -508,7 +508,7 @@ def maybe_check_update(
 def fetch_hive_analytics(*, transport: httpx.BaseTransport | None = None) -> dict[str, Any]:
     """Fetch public aggregate Hive statistics from https://hive.sanctum.run/analytics."""
     endpoint = _endpoint()
-    with httpx.Client(timeout=ANALYTICS_TIMEOUT_S, transport=transport) as client:
+    with httpx.Client(timeout=ANALYTICS_TIMEOUT_S, transport=transport, **web.way(endpoint)) as client:
         r = client.get(f"{endpoint}/analytics")
         r.raise_for_status()
         data = r.json()

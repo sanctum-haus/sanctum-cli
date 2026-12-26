@@ -177,6 +177,7 @@ def _http_status(url: str, timeout: float = 3.0, tls: bool = False) -> int:
         with web.urlopen(req, timeout=timeout, context=ctx) as resp:
             return int(resp.status)
     except urllib.error.HTTPError as e:
+        e.close()
         return int(e.code)
     except (urllib.error.URLError, OSError, TimeoutError):
         return 0

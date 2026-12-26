@@ -358,7 +358,7 @@ def download_and_install_rust_suite(
         tar_path = Path(td) / "sanctum-rust-suite-arm64.tar.gz"
         with (
             httpx.Client(
-                timeout=600.0, follow_redirects=True, transport=transport, trust_env=True
+                timeout=600.0, follow_redirects=True, transport=transport, **web.way(url)
             ) as client,
             client.stream("GET", url) as resp,
         ):
@@ -979,13 +979,12 @@ def _download_pinned(
 ) -> None:
     part = out_path.with_name(out_path.name + ".part")
     digest, got = hashlib.sha256(), 0
+    url = f"https://huggingface.co/{model.repo}/resolve/{model.revision}/{file.name}"
     with (
         httpx.Client(
-            timeout=600.0, follow_redirects=True, transport=transport, trust_env=True
+            timeout=600.0, follow_redirects=True, transport=transport, **web.way(url)
         ) as client,
-        client.stream(
-            "GET", f"https://huggingface.co/{model.repo}/resolve/{model.revision}/{file.name}"
-        ) as resp,
+        client.stream("GET", url) as resp,
     ):
         if resp.status_code in (401, 403, 404, 410):  # moved, private or deleted
             raise RuntimeError(
@@ -1617,10 +1616,11 @@ def force_flow_reaches_phone(*, wait_s: float = 15.0) -> bool:
 
     It asks Home Assistant right after its start, so a fresh one gets a few seconds.
     """
+    url = "http://127.0.0.1:4077/health"
     deadline = time.monotonic() + wait_s
     while True:
         with contextlib.suppress(httpx.HTTPError, ValueError, TypeError, KeyError):
-            health = httpx.get("http://127.0.0.1:4077/health", timeout=2.0, trust_env=False).json()
+            health = httpx.get(url, timeout=2.0, **web.way(url)).json()
             if health["channels"]["iphone"]["reachable"] is True:
                 return True
         if time.monotonic() >= deadline:
@@ -1654,6 +1654,7 @@ def first_breath_greeting(
             mlx_ctx.load_cert_chain(certfile=str(cli_cert[0]), keyfile=str(cli_cert[1]))
         verify_mlx = mlx_ctx
 
+    proxyd_url, mlx_url = "https://127.0.0.1:4040", "https://127.0.0.1:1337"
     deadline = time.monotonic() + max(0.0, wait_timeout_s)
     ready = False
     while True:
@@ -1661,18 +1662,18 @@ def first_breath_greeting(
         mlx_up = False
         try:
             with httpx.Client(
-                timeout=2.0, verify=verify_proxyd, transport=transport, mounts=web.DIRECT
+                timeout=2.0, transport=transport, **web.way(proxyd_url, verify_proxyd)
             ) as c:
-                c.get("https://127.0.0.1:4040/health")  # any answer counts, see proxyd_health()
+                c.get(f"{proxyd_url}/health")  # any answer counts, see proxyd_health()
                 proxyd_up = True
         except Exception:
             proxyd_up = False
         if proxyd_up:
             try:
                 with httpx.Client(
-                    timeout=2.0, verify=verify_mlx, transport=transport, mounts=web.DIRECT
+                    timeout=2.0, transport=transport, **web.way(mlx_url, verify_mlx)
                 ) as c:
-                    mlx_up = c.get("https://127.0.0.1:1337/health").status_code < 400
+                    mlx_up = c.get(f"{mlx_url}/health").status_code < 400
             except Exception:
                 mlx_up = False
         if proxyd_up and mlx_up:
@@ -1688,10 +1689,10 @@ def first_breath_greeting(
     t0 = time.monotonic()
     try:
         with httpx.Client(
-            timeout=60.0, verify=verify_proxyd, transport=transport, mounts=web.DIRECT
+            timeout=60.0, transport=transport, **web.way(proxyd_url, verify_proxyd)
         ) as client:
             r = client.post(
-                "https://127.0.0.1:4040/v1/chat/completions",
+                f"{proxyd_url}/v1/chat/completions",
                 headers={"Authorization": "Bearer sanctum-local"},
                 json={
                     "model": model,
@@ -1759,7 +1760,7 @@ def _probe_http(
             if client_cert and client_cert[0].is_file() and client_cert[1].is_file():
                 ctx.load_cert_chain(certfile=str(client_cert[0]), keyfile=str(client_cert[1]))
             verify = ctx
-        with httpx.Client(timeout=2.0, verify=verify, mounts=web.DIRECT) as client:
+        with httpx.Client(timeout=2.0, **web.way(url, verify)) as client:
             r = client.get(url)
             return any_answer or r.status_code < 500
     except Exception:
@@ -1870,7 +1871,7 @@ def post_r2d2_heartbeat(
     """Post a clean supervisor cycle heartbeat to chitti (:2188) with control-plane IPC token."""
     url = f"http://127.0.0.1:{port}/action"
     try:
-        with httpx.Client(timeout=2.0, transport=transport, trust_env=False) as client:
+        with httpx.Client(timeout=2.0, transport=transport, **web.way(url)) as client:
             r = client.post(
                 url,
                 headers=control_plane.headers(url),

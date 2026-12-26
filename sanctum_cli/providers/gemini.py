@@ -81,6 +81,7 @@ class GeminiProvider(Provider):
             from google.genai import types as genai_types
 
             address, version = self._address(cfg)
+            way = {"trust_env": web.outside(address)}
             self._client: Any = genai.Client(
                 vertexai=False,  # else GOOGLE_GENAI_USE_VERTEXAI in the shell changes the address
                 api_key=api_key,
@@ -88,21 +89,20 @@ class GeminiProvider(Provider):
                     base_url=address,
                     api_version=version,
                     timeout=int(cfg.timeout_s * 1000),
-                    client_args={
-                        "event_hooks": {"request": [self._connect_soon]},
-                        "trust_env": web.outside(address),
-                    },
+                    client_args={"event_hooks": {"request": [self._connect_soon]}, **way},
+                    async_client_args=way,  # the SDK makes this client too, and asks nothing with it
                 ),
             )
             self._http: httpx.Client | None = None
         else:
             self._client = None
+            address = self._resolve_proxy_url(cfg)
             self._http = httpx.Client(
-                base_url=self._resolve_proxy_url(cfg),
+                base_url=address,
                 timeout=httpx.Timeout(
                     float(cfg.timeout_s), connect=connect_timeout(cfg.timeout_s)
                 ),
-                mounts=web.DIRECT,
+                **web.way(address),
             )
 
     def _connect_soon(self, request: Any) -> None:

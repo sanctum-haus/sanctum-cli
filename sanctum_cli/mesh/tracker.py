@@ -50,7 +50,7 @@ from sanctum_cli.mesh.types import (
     MeshIdentity,
     NodeMacroMetrics,
 )
-from sanctum_cli.web import DIRECT
+from sanctum_cli.web import way
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -408,7 +408,7 @@ class HttpTrackerTransport:
         self._identity_provider = identity_provider
         self._auth_token = _normalize_token(auth_token)
         if client is None:
-            self._client = httpx.Client(timeout=timeout, mounts=DIRECT)
+            self._client = httpx.Client(timeout=timeout, **way(self._base))
             self._owns_client = True
         else:
             self._client = client
