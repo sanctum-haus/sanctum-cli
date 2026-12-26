@@ -440,7 +440,7 @@ class SagemcomHubProvider:
         # the default behavior is unchanged).
         account = creds.username or KEYCHAIN_ACCOUNT
         service = creds.keychain_service or KEYCHAIN_SERVICE
-        password = creds.secret or keychain.read(account=account, service=service)
+        password = creds.secret or keychain.read_password(account=account, service=service)
         authed = Creds(
             host=creds.host,
             username=creds.username,

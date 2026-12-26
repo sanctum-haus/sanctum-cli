@@ -196,7 +196,7 @@ class TestHolidaysCliOfflineFile:
     @pytest.mark.parametrize(
         ("text", "says"),
         [
-            ("holidays:\n  - { name: Break, start: 2027-02-30 }\n", "day is out of range for month"),
+            ("holidays:\n  - { name: Break, start: 2027-02-30 }\n", ": day "),  # Python 3.14 has other words
             ('holidays:\n  - { name: "Break, start: 2027-02-03 }\n', "while scanning a quoted scalar"),
         ],
     )

@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **The password of your Bell hub or your Orbi can have a letter such as `é` or `€`.**
+
+### Fixed
+
+- **Models and the update check work with a SOCKS proxy in the shell,** as `ssh -D` gives one. Before, each
+  of them stopped with an error.
+- **`sanctum doctor` counts the separate service user in its last line.** It could say FAILED, and "0 failed"
+  below it. `sanctum doctor --json` has it as `service_user`.
+
 ## [1.0.27] - 2026-12-26
 
 ### Added

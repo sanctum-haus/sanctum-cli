@@ -3198,9 +3198,6 @@ def _takes_the_password(
     if not typed and not before:
         console.print(f"  [dim]no password, so {label} is skipped[/]")
         return False
-    if problem := cannot_keep(typed):
-        console.print(f"  [red]✗[/] {label} not paired — {problem}")
-        return False
     password = typed or before
     works = keep_if_it_works(
         provider, net=net, service=service, account=account, before=before, password=password
@@ -3226,19 +3223,9 @@ def why_not(provider: DeviceProvider, password: str) -> str:
 def password_on_this_mac(*, service: str, account: str) -> str:
     """The password of a device in the Keychain. Empty when there is none."""
     try:
-        return keychain.read(account=account, service=service)
+        return keychain.read_password(account=account, service=service)
     except KeychainEntryMissingError:
         return ""
-
-
-def cannot_keep(password: str) -> str:
-    """Why the Keychain cannot keep this password. Empty when it can: see :func:`keychain.read`."""
-    if password.isascii() and password.isprintable():
-        return ""
-    return (
-        "Sanctum cannot keep a password with a letter such as é or €. "
-        "Give the device another password, then try again."
-    )
 
 
 def keep_if_it_works(

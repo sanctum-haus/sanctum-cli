@@ -7,6 +7,7 @@ import re
 import subprocess
 import sys
 from pathlib import Path
+from typing import TYPE_CHECKING
 from unittest.mock import patch
 
 import pytest
@@ -14,6 +15,11 @@ import pytest
 from sanctum_cli import keychain
 from sanctum_cli.errors import LocalError
 from sanctum_cli.keychain import KeychainEntryMissingError, KeychainLockedError
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
+
+TYPED = ("café", "pass€", "plain", "cafe1234", "12345678", "0xab", 'a "q" \\ b')
 
 
 def _completed(rc: int, stdout: str = "", stderr: str = "") -> subprocess.CompletedProcess[str]:
@@ -200,6 +206,62 @@ def test_the_answer_of_security_is_text_and_goes_to_sanctum_only(
     monkeypatch.setattr(keychain, "SECURITY_BIN", str(program))
     assert keychain.read("a", "b") == "the-secret"
     assert capfd.readouterr() == ("", "")
+
+
+@pytest.fixture
+def entry(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Callable[[bytes], None]:
+    """A ``security`` with 1 entry. As macOS, it writes hex when 1 sign is not plain."""
+
+    def keep(value: bytes) -> None:
+        text = value.decode("latin-1")
+        plain = text.isascii() and text.isprintable()
+        (tmp_path / "w").write_text((text if plain else value.hex()) + "\n", encoding="utf-8")
+        shown = f'"{text}"' if plain else f'0x{value.hex().upper()}  "..."'
+        (tmp_path / "g").write_text(f"password: {shown}\n", encoding="utf-8")
+        program = tmp_path / "security"
+        program.write_text(
+            f'#!/bin/sh\ncase "$*" in *-g) cat "{tmp_path}/g" >&2 ;; *) cat "{tmp_path}/w" ;; esac\n',
+            encoding="utf-8",
+        )
+        program.chmod(0o755)
+        monkeypatch.setattr(keychain, "SECURITY_BIN", str(program))
+
+    return keep
+
+
+@pytest.mark.parametrize("typed", TYPED)
+def test_a_password_comes_back_as_it_was_typed(entry: Callable[[bytes], None], typed: str) -> None:
+    entry(typed.encode())
+    assert keychain.read_password("admin", "router") == typed
+
+
+def test_a_key_and_a_passphrase_stay_as_they_were_read_before(entry: Callable[[bytes], None]) -> None:
+    """A backup that was made with the hex as its passphrase opens only with the hex."""
+    entry("café".encode())
+    assert keychain.read("a", "b") == "636166c3a9"
+    entry(b"\xff\xfe")
+    assert keychain.read_password("a", "b") == "fffe"
+
+
+@pytest.mark.skipif(
+    os.environ.get("GITHUB_ACTIONS") != "true", reason="on your own Mac, macOS can open a window"
+)
+@pytest.mark.parametrize("typed", TYPED)
+def test_the_real_keychain_gives_it_back_too(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, typed: str
+) -> None:
+    """With an empty Keychain that is only for this test."""
+    program = tmp_path / "keys"  # under its own name, conftest.py gives a test the stand-in
+    program.symlink_to(keychain.SECURITY_BIN)
+    own = tmp_path / "Library" / "Keychains" / "login.keychain-db"
+    own.parent.mkdir(parents=True)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    for verb in ("create-keychain", "unlock-keychain"):
+        subprocess.run([program, verb, "-p", "x", own], check=True, capture_output=True)
+    monkeypatch.setattr(keychain, "SECURITY_BIN", str(program))
+    monkeypatch.setattr(keychain, "_locked", lambda: False)
+    keychain.write("admin", "router", typed)
+    assert keychain.read_password("admin", "router") == typed
 
 
 def test_every_part_looks_first_if_the_keychain_is_locked() -> None:

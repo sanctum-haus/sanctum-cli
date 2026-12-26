@@ -204,9 +204,9 @@ def test_a_file_without_a_child_or_a_screen(
     ("text", "says"),
     [
         ('family:\n  alex: { role: child, curfew: "21:00 }\n', "could not read"),
-        (  # PyYAML has another error for it
+        (  # PyYAML has another error for it, and Python 3.14 has other words
             "family:\n  alex: { role: child, schedule: { study_mode: { enabled: true, until: 2027-02-30 } } }\n",
-            "devices.yaml: day is out of range for month",
+            "devices.yaml: day ",
         ),
         ("", "is not a YAML mapping"),
         ("family: [alex, sam]\n", "`family` in devices.yaml needs a name for each entry"),

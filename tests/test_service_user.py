@@ -138,10 +138,14 @@ def test_the_checks_name_the_way_back_too(
     assert not probe.passed
     assert probe.detail.endswith(f"Remove them: {after_the_old_install}")
     monkeypatch.setattr(doctor, "haus_tier_present", lambda: True)
-    doctor._print_service_user_wave1()
+    row = doctor._service_user()
+    doctor._print_service_user(row)
     said = capsys.readouterr().out
     assert after_the_old_install in said
     assert "service-user install" not in said
+    report = doctor.Report([], [], [], row)  # it said "operational" and "0 failed" below this line
+    assert report.overall == "FAILED"
+    assert doctor.render_brief(report).endswith(" · 1 failed")
     checks = [self_test.Probe("service user", self_test.probe_service_user_wave1)]
     monkeypatch.setattr(self_test, "PROBES", checks)
     assert after_the_old_install in runner.invoke(app, ["self-test"]).output

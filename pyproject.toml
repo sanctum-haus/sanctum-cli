@@ -29,7 +29,7 @@ dependencies = [
   "pyyaml>=6.0.5",
   "rich>=13.7",
   "platformdirs>=4.16.0",
-  "httpx>=0.29.0",
+  "httpx[socks]>=0.29.0",  # a shell can name a SOCKS proxy, as `ssh -D` gives one
   "anthropic>=2.24.0",
   "google-genai>=3.12.0",
   # Production signing for the champion mesh (Ed25519 + SLH-DSA composite).

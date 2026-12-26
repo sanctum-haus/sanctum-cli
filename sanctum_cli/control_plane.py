@@ -7,6 +7,7 @@ is the order in which the services themselves look for it.
 from __future__ import annotations
 
 import os
+import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
@@ -56,5 +57,9 @@ def straight(request: urllib.request.Request | str, *, timeout: float) -> bytes:
     """Never through a proxy of the shell: it does not reach the 127.0.0.1 of this Mac, and it would
     read the token."""
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-    with opener.open(request, timeout=timeout) as answer:
-        return bytes(answer.read())
+    try:
+        with opener.open(request, timeout=timeout) as answer:
+            return bytes(answer.read())
+    except urllib.error.HTTPError as refusal:  # it is an answer too, with a connection of its own
+        refusal.close()
+        raise

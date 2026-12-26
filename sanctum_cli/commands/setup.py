@@ -1039,8 +1039,6 @@ def _try_router(kind: str, typed: str) -> dict[str, Any]:
     before = onboard.password_on_this_mac(service=service, account=account)
     if not typed and not before:
         return {"ok": False, "detail": "First, type the password."}
-    if problem := onboard.cannot_keep(typed):
-        return {"ok": False, "detail": problem}
     password = typed or before
     try:
         config.load_raw_if_present(config.instance_path())  # before a password goes anywhere
