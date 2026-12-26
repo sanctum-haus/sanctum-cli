@@ -53,7 +53,7 @@ def _direct(url: str) -> bool:
         "http://[fe80::7]/",
         "http://[fd12::7]/",
         "https://mini.example.ts.net:4040/health",
-        "https://100.100.1.2:4040/health",  # ip-allow: an example of a private network
+        "https://100.64.0.5:4040/health",  # ip-allow: an example of a private network
     ],
 )
 def test_this_mac_and_its_network_are_asked_directly(url: str) -> None:
