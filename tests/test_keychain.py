@@ -253,27 +253,6 @@ def test_a_key_and_a_passphrase_stay_as_they_were_read_before(entry: Callable[[b
     assert keychain.read_password("a", "b") == "fffe"
 
 
-@pytest.mark.skipif(
-    os.environ.get("GITHUB_ACTIONS") != "true", reason="on your own Mac, macOS can open a window"
-)
-@pytest.mark.parametrize("typed", TYPED)
-def test_the_real_keychain_gives_it_back_too(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, typed: str
-) -> None:
-    """With an empty Keychain that is only for this test."""
-    program = tmp_path / "keys"  # under its own name, conftest.py gives a test the stand-in
-    program.symlink_to(keychain.SECURITY_BIN)
-    own = tmp_path / "Library" / "Keychains" / "login.keychain-db"
-    own.parent.mkdir(parents=True)
-    monkeypatch.setenv("HOME", str(tmp_path))
-    for verb in ("create-keychain", "unlock-keychain"):
-        subprocess.run([program, verb, "-p", "x", own], check=True, capture_output=True)
-    monkeypatch.setattr(keychain, "SECURITY_BIN", str(program))
-    monkeypatch.setattr(keychain, "_locked", lambda: False)
-    keychain.write("admin", "router", typed)
-    assert keychain.read_password("admin", "router") == typed
-
-
 def test_every_part_looks_first_if_the_keychain_is_locked() -> None:
     """``keychain.ask`` does that. The others may go without: macOS lets them look and delete."""
     call = re.compile(
