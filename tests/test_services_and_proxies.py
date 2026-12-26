@@ -94,12 +94,17 @@ def test_an_install_names_the_exceptions(tmp_path: Path) -> None:
     assert all(env[label]["HOME"] == str(tmp_path) for label in env)
 
 
-def test_the_services_of_the_service_user_have_them_too(tmp_path: Path) -> None:
-    files = list(service_user.materialize_assets(tmp_path).glob("*.plist"))
-    assert len(files) == 3
+def test_the_services_of_the_service_user_have_them_too(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    system = tmp_path / "LaunchDaemons"
+    system.mkdir()
+    monkeypatch.setattr(service_user, "DAEMON_DIR", system)
+    monkeypatch.setattr(service_user, "_run", lambda *_a, **_k: None)
+    service_user._install_plists(tmp_path)
+    files = [*system.glob("*.plist"), *service_user.materialize_assets(tmp_path).glob("*.plist")]
+    assert len(files) == 6
     for path in files:
         env = plistlib.loads(path.read_bytes())["EnvironmentVariables"]
-        assert env["NO_PROXY"] == web.NEVER_THROUGH_A_PROXY
+        assert (env["NO_PROXY"], env["HOME"]) == (web.NEVER_THROUGH_A_PROXY, str(tmp_path))
 
 
 class Mac:
