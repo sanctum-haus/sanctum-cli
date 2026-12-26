@@ -38,7 +38,7 @@ from rich.markup import escape
 from rich.panel import Panel
 from rich.text import Text
 
-from sanctum_cli import brain, config, keychain, proxyd
+from sanctum_cli import brain, config, keychain, proxyd, web
 from sanctum_cli.commands import banner, chat, council_tools
 from sanctum_cli.endocrine import bloodstream, receptor
 from sanctum_cli.errors import LocalError, UserError
@@ -519,6 +519,12 @@ def sse_text_delta(line: str) -> str | None:
     return text if isinstance(text, str) and text else None
 
 
+def _client(seconds: float) -> httpx.Client:
+    return httpx.Client(
+        timeout=httpx.Timeout(seconds, connect=10.0), verify=proxyd.verify(), mounts=web.DIRECT
+    )
+
+
 def _stream(seat: Seat, messages: list[dict[str, str]], *, system: str) -> Iterator[str]:
     """Yield text deltas from a streaming /v1/messages call."""
     payload: dict[str, object] = {
@@ -530,7 +536,7 @@ def _stream(seat: Seat, messages: list[dict[str, str]], *, system: str) -> Itera
     }
     _apply_sampling(seat, payload)
     with (
-        httpx.Client(timeout=httpx.Timeout(120.0, connect=10.0), verify=proxyd.verify()) as client,
+        _client(120.0) as client,
         client.stream(
             "POST", f"{_proxyd_url()}/v1/messages", headers=_headers(), json=payload
         ) as resp,
@@ -569,7 +575,7 @@ def build_completion_payload(
 def _complete(seat: Seat, messages: list[dict[str, str]], *, system: str) -> str:
     """Buffered (non-streaming) completion — used by the fan-out."""
     payload = build_completion_payload(seat, messages, system=system)
-    with httpx.Client(timeout=httpx.Timeout(180.0, connect=10.0), verify=proxyd.verify()) as client:
+    with _client(180.0) as client:
         resp = client.post(f"{_proxyd_url()}/v1/messages", headers=_headers(), json=payload)
     resp.raise_for_status()
     data = resp.json()
@@ -601,7 +607,7 @@ def _post_with_tools(
         "messages": messages,
         "tools": tools,
     }
-    with httpx.Client(timeout=httpx.Timeout(180.0, connect=10.0), verify=proxyd.verify()) as client:
+    with _client(180.0) as client:
         resp = client.post(f"{_proxyd_url()}/v1/messages", headers=_headers(), json=payload)
     status = resp.status_code
     if 400 <= status <= 499:

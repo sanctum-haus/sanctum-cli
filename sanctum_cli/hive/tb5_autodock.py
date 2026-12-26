@@ -661,7 +661,7 @@ def probe_cluster_endpoint(endpoint: str) -> bool:
     url = f"{base}/models"
     for attempt in range(2):
         try:
-            resp = httpx.get(url, timeout=5.0, follow_redirects=False)
+            resp = httpx.get(url, timeout=5.0, follow_redirects=False, trust_env=False)
             if resp.status_code == 200:
                 body = resp.json()
                 data = body.get("data") if isinstance(body, dict) else None

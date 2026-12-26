@@ -23,14 +23,13 @@ import json
 import os
 import shutil
 import socket
+import ssl
 import subprocess
-import urllib.error
-import urllib.parse
-import urllib.request
 from datetime import datetime
 from pathlib import Path
-from typing import TYPE_CHECKING, Annotated, TypeVar
+from typing import TYPE_CHECKING, Annotated, Any, TypeVar
 
+import httpx
 import typer
 import yaml
 from rich.console import Console
@@ -117,6 +116,23 @@ def _safe_probe(probe: Callable[[], _P]) -> _P | None:
 # ── HTTP + credential seams ────────────────────────────────────────────────────
 
 
+def _tailscale(method: str, path: str, *, seconds: float, **sent: Any) -> httpx.Response | None:
+    """1 call to the API of Tailscale, or None when it did not get there.
+
+    The certificates are the ones of Python: with Homebrew, they include those of a company."""
+    try:
+        return httpx.request(
+            method,
+            f"{_API}/{path}",
+            timeout=seconds,
+            verify=ssl.create_default_context(),
+            trust_env=True,
+            **sent,
+        )
+    except (httpx.HTTPError, httpx.InvalidURL, OSError, ValueError):
+        return None
+
+
 def _api_request(
     method: str,
     path: str,
@@ -138,28 +154,23 @@ def _api_request(
         headers["Content-Type"] = content_type
     if accept:
         headers["Accept"] = accept
-    data = body.encode("utf-8") if body is not None else None
-    req = urllib.request.Request(f"{_API}/{path}", data=data, method=method, headers=headers)
-    try:
-        with urllib.request.urlopen(req, timeout=_HTTP_TIMEOUT_S) as resp:
-            return (getattr(resp, "status", 200), resp.read().decode("utf-8", "replace"))
-    except urllib.error.HTTPError as exc:
-        return (exc.code, exc.read().decode("utf-8", "replace"))
-    except (urllib.error.URLError, OSError, ValueError):
+    content = body.encode("utf-8") if body is not None else None
+    answer = _tailscale(method, path, seconds=_HTTP_TIMEOUT_S, headers=headers, content=content)
+    if answer is None:
         return (0, "")
+    return (answer.status_code, answer.content.decode("utf-8", "replace"))
 
 
 def _mint_oauth_token(client_id: str, client_secret: str) -> str | None:
     """Mint a 1-hour access token from an OAuth client (never expires → nothing to
     rotate). Returns the token, or None on any failure. Creds ride the POST body."""
-    data = urllib.parse.urlencode(
-        {"client_id": client_id, "client_secret": client_secret}
-    ).encode("utf-8")
-    req = urllib.request.Request(f"{_API}/oauth/token", data=data, method="POST")
+    pair = {"client_id": client_id, "client_secret": client_secret}
+    answer = _tailscale("POST", "oauth/token", seconds=_OAUTH_TIMEOUT_S, data=pair)
+    if answer is None or not answer.is_success:
+        return None
     try:
-        with urllib.request.urlopen(req, timeout=_OAUTH_TIMEOUT_S) as resp:
-            payload = json.loads(resp.read().decode("utf-8", "replace"))
-    except (urllib.error.URLError, OSError, ValueError):
+        payload = json.loads(answer.content.decode("utf-8", "replace"))
+    except ValueError:
         return None
     token = payload.get("access_token") if isinstance(payload, dict) else None
     return token if isinstance(token, str) and token else None

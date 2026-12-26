@@ -13,8 +13,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- **Models and the update check work with a SOCKS proxy in the shell,** as `ssh -D` gives one. Before, each
-  of them stopped with an error.
+- **A proxy in the shell or in the settings of macOS does not stop the services of this Mac.** Sanctum asks
+  them directly now, and also a device whose name ends in `.local`. The internet goes through the proxy.
+- **Models, the update check and `sanctum tailnet` work with a SOCKS proxy in the shell,** as `ssh -D` gives
+  one. Before, each of them stopped with an error.
 - **`sanctum doctor` counts the separate service user in its last line.** It could say FAILED, and "0 failed"
   below it. `sanctum doctor --json` has it as `service_user`.
 

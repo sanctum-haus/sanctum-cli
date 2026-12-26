@@ -353,7 +353,8 @@ _SAH_PROBE_BODY = '{"request":{"id":0,"session-id":0,"method":"getValue","parame
 def _default_sah_post(url: str, data: str) -> str:
     """POST an unauthenticated SAH JSON-req; return the body (or "" on any error)."""
     try:
-        resp = httpx.post(url, content=data, timeout=_FINGERPRINT_TIMEOUT_S)
+        # The router of this network: a proxy would ask the one in its own network.
+        resp = httpx.post(url, content=data, timeout=_FINGERPRINT_TIMEOUT_S, trust_env=False)
     except (httpx.HTTPError, OSError):
         return ""
     return resp.text

@@ -99,19 +99,25 @@ def read(account: str, service: str) -> str:
     _ensure_security_bin()
     result = ask([SECURITY_BIN, "find-generic-password", "-a", account, "-s", service, "-w"])
 
-    if result.returncode == 0:
-        return result.stdout.rstrip("\n")
+    if result.returncode != 0:
+        raise _refusal(result, account, service)
+    return result.stdout.rstrip("\n")
+
+
+def _refusal(
+    result: subprocess.CompletedProcess[str], account: str, service: str
+) -> LocalError:
     if result.returncode == 44:  # SecKeychainItem not found
         msg = f"Keychain entry missing: account={account!r}, service={service!r}"
-        raise KeychainEntryMissingError(
+        return KeychainEntryMissingError(
             msg,
             fix=f'security add-generic-password -a "{account}" -s "{service}" -w',
         )
     if result.returncode == 36:  # errSecAuthFailed / locked
-        raise _locked_error()
+        return _locked_error()
     stderr = result.stderr.strip() or "unknown error"
     msg = f"security CLI failed (rc={result.returncode}): {stderr}"
-    raise LocalError(msg)
+    return LocalError(msg)
 
 
 def read_password(account: str, service: str) -> str:
@@ -125,6 +131,8 @@ def read_password(account: str, service: str) -> str:
     if not _HEX.fullmatch(said):
         return said
     look = ask([SECURITY_BIN, "find-generic-password", "-a", account, "-s", service, "-g"])
+    if look.returncode != 0:  # the person said no this time, or the Keychain locked in between
+        raise _refusal(look, account, service)
     shown = _SHOWN_AS_HEX.search(look.stderr)
     try:
         return bytes.fromhex(shown[1]).decode("utf-8") if shown else said

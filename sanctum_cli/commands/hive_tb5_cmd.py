@@ -697,7 +697,7 @@ def tb5_up(
             if proc.poll() is not None:
                 break
             try:
-                r = httpx.get(f"http://127.0.0.1:{port}/v1/models", timeout=2.0)
+                r = httpx.get(f"http://127.0.0.1:{port}/v1/models", timeout=2.0, trust_env=False)
                 if r.status_code == 200:
                     ready = True
                     break
@@ -1045,7 +1045,9 @@ def _run_ds4_up(
             if tunnel_proc is not None and tunnel_proc.poll() is not None:
                 break
             try:
-                r = httpx.get(f"{local_endpoint}/models", timeout=2.0, follow_redirects=False)
+                r = httpx.get(
+                    f"{local_endpoint}/models", timeout=2.0, follow_redirects=False, trust_env=False
+                )
                 if r.status_code == 200:
                     endpoint_ready = True
                     break
@@ -1505,7 +1507,9 @@ def _run_sanctum_mlx_up(
             if tunnel_proc is not None and tunnel_proc.poll() is not None:
                 break
             try:
-                r = httpx.get(f"{local_endpoint}/models", timeout=2.0, follow_redirects=False)
+                r = httpx.get(
+                    f"{local_endpoint}/models", timeout=2.0, follow_redirects=False, trust_env=False
+                )
                 if r.status_code == 200:
                     endpoint_ready = True
                     break
@@ -1802,7 +1806,9 @@ def _run_omlx_up(
             if tunnel_proc is not None and tunnel_proc.poll() is not None:
                 break
             try:
-                r = httpx.get(f"{local_endpoint}/models", timeout=2.0, follow_redirects=False)
+                r = httpx.get(
+                    f"{local_endpoint}/models", timeout=2.0, follow_redirects=False, trust_env=False
+                )
                 if r.status_code == 200:
                     endpoint_ready = True
                     break

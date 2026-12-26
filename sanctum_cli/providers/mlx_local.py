@@ -14,7 +14,7 @@ from urllib.parse import urlparse
 
 import httpx
 
-from sanctum_cli import brain, proxyd
+from sanctum_cli import brain, proxyd, web
 from sanctum_cli.providers.base import (
     ENDED_EARLY,
     Capability,
@@ -102,6 +102,7 @@ class MlxLocalProvider(Provider):
             verify=verify,
             follow_redirects=False,
             trust_env=not is_proxy,
+            mounts=web.DIRECT,
         )
 
     def _body(self, messages: list[Message], opts: ChatOpts) -> dict[str, Any]:

@@ -111,7 +111,7 @@ from rich.console import Console
 from rich.markup import escape
 from rich.panel import Panel
 
-from sanctum_cli import config, telemetry
+from sanctum_cli import config, telemetry, web
 from sanctum_cli.commands import chat
 from sanctum_cli.commands.council import COUNCIL_SEAT_MODELS
 from sanctum_cli.errors import (
@@ -1445,7 +1445,9 @@ def _warn_unhealthy(health: Mapping[str, Any] | None, chosen: list[str]) -> None
 def _probe_seat_health(url: str, verify: ssl.SSLContext | bool) -> Mapping[str, Any] | None:
     """One fresh proxyd /health "seats" snapshot (None when proxyd is unreachable)."""
     try:
-        with httpx.Client(base_url=url, timeout=_http_timeout(HEALTH_PROBE_TIMEOUT_S), verify=verify) as c:
+        with httpx.Client(
+            base_url=url, timeout=_http_timeout(HEALTH_PROBE_TIMEOUT_S), verify=verify, mounts=web.DIRECT
+        ) as c:
             return _seat_health(c)
     except Exception:
         return None
@@ -1500,7 +1502,7 @@ def _summon(
     client_timeout = _http_timeout(max([*budgets.values(), SEAT_TIMEOUT_FLOOR]) + RETRY_BACKOFF_CAP_S + 5)
     try:
         with (
-            httpx.Client(base_url=url, timeout=client_timeout, verify=verify) as client,
+            httpx.Client(base_url=url, timeout=client_timeout, verify=verify, mounts=web.DIRECT) as client,
             concurrent.futures.ThreadPoolExecutor(max_workers=max(1, len(chosen))) as pool,
         ):
             health = _seat_health(client)

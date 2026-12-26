@@ -335,8 +335,7 @@ def test_paired_gate_writes_hostile_password_verbatim_to_keychain_seam(
 ) -> None:
     """Full pairing gate with a hostile password: the value reaches the keychain seam
     verbatim and is NEVER echoed to stdout (masked prompt), and the devices block
-    lands. Exercises the whole interactive gate, not just the leaf seam. Without the
-    é: the gate refuses that one, because macOS gives it back as hex.
+    lands. Exercises the whole interactive gate, not just the leaf seam.
     """
     inst = tmp_path / "instance.yaml"
     inst.write_text("instance:\n  name: X\n  slug: x\n", encoding="utf-8")

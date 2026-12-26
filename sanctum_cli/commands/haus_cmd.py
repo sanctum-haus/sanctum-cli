@@ -60,6 +60,7 @@ from sanctum_cli import (
     release_feed,
     release_trust,
     upkeep,
+    web,
 )
 from sanctum_cli.commands import agent
 from sanctum_cli.commands import dragon as dragon_cmd
@@ -356,7 +357,9 @@ def download_and_install_rust_suite(
     with tempfile.TemporaryDirectory(prefix="sanctum-rust-") as td:
         tar_path = Path(td) / "sanctum-rust-suite-arm64.tar.gz"
         with (
-            httpx.Client(timeout=600.0, follow_redirects=True, transport=transport) as client,
+            httpx.Client(
+                timeout=600.0, follow_redirects=True, transport=transport, trust_env=True
+            ) as client,
             client.stream("GET", url) as resp,
         ):
             if transport is None and not _is_allowed_release_url(
@@ -977,7 +980,9 @@ def _download_pinned(
     part = out_path.with_name(out_path.name + ".part")
     digest, got = hashlib.sha256(), 0
     with (
-        httpx.Client(timeout=600.0, follow_redirects=True, transport=transport) as client,
+        httpx.Client(
+            timeout=600.0, follow_redirects=True, transport=transport, trust_env=True
+        ) as client,
         client.stream(
             "GET", f"https://huggingface.co/{model.repo}/resolve/{model.revision}/{file.name}"
         ) as resp,
@@ -1615,7 +1620,7 @@ def force_flow_reaches_phone(*, wait_s: float = 15.0) -> bool:
     deadline = time.monotonic() + wait_s
     while True:
         with contextlib.suppress(httpx.HTTPError, ValueError, TypeError, KeyError):
-            health = httpx.get("http://127.0.0.1:4077/health", timeout=2.0).json()
+            health = httpx.get("http://127.0.0.1:4077/health", timeout=2.0, trust_env=False).json()
             if health["channels"]["iphone"]["reachable"] is True:
                 return True
         if time.monotonic() >= deadline:
@@ -1655,14 +1660,18 @@ def first_breath_greeting(
         proxyd_up = False
         mlx_up = False
         try:
-            with httpx.Client(timeout=2.0, verify=verify_proxyd, transport=transport) as c:
+            with httpx.Client(
+                timeout=2.0, verify=verify_proxyd, transport=transport, mounts=web.DIRECT
+            ) as c:
                 c.get("https://127.0.0.1:4040/health")  # any answer counts, see proxyd_health()
                 proxyd_up = True
         except Exception:
             proxyd_up = False
         if proxyd_up:
             try:
-                with httpx.Client(timeout=2.0, verify=verify_mlx, transport=transport) as c:
+                with httpx.Client(
+                    timeout=2.0, verify=verify_mlx, transport=transport, mounts=web.DIRECT
+                ) as c:
                     mlx_up = c.get("https://127.0.0.1:1337/health").status_code < 400
             except Exception:
                 mlx_up = False
@@ -1678,7 +1687,9 @@ def first_breath_greeting(
 
     t0 = time.monotonic()
     try:
-        with httpx.Client(timeout=60.0, verify=verify_proxyd, transport=transport) as client:
+        with httpx.Client(
+            timeout=60.0, verify=verify_proxyd, transport=transport, mounts=web.DIRECT
+        ) as client:
             r = client.post(
                 "https://127.0.0.1:4040/v1/chat/completions",
                 headers={"Authorization": "Bearer sanctum-local"},
@@ -1748,7 +1759,7 @@ def _probe_http(
             if client_cert and client_cert[0].is_file() and client_cert[1].is_file():
                 ctx.load_cert_chain(certfile=str(client_cert[0]), keyfile=str(client_cert[1]))
             verify = ctx
-        with httpx.Client(timeout=2.0, verify=verify) as client:
+        with httpx.Client(timeout=2.0, verify=verify, mounts=web.DIRECT) as client:
             r = client.get(url)
             return any_answer or r.status_code < 500
     except Exception:

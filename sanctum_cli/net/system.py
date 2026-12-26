@@ -73,8 +73,10 @@ def _http_text(url: str, timeout: int = 8) -> str:
 
 
 def real_http(url: str, timeout: int = 5) -> tuple[int, str]:
+    """Ask the router of this network. A proxy would ask the one in its own network."""
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     try:
-        with urllib.request.urlopen(url, timeout=timeout) as r:
+        with opener.open(url, timeout=timeout) as r:
             body = r.read(4096).decode("utf-8", "replace")
             return (getattr(r, "status", 200), _title(body))
     except (urllib.error.URLError, OSError, ValueError):

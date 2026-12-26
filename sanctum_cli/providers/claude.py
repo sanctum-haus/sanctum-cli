@@ -21,6 +21,7 @@ from typing import TYPE_CHECKING, Any, cast
 
 import httpx
 
+from sanctum_cli import web
 from sanctum_cli.providers.base import (
     ENDED_EARLY,
     Capability,
@@ -56,10 +57,12 @@ class ClaudeProvider(Provider):
         # Before the SDK: with an address that nobody can read, a client that is half there writes a
         # second error to the screen when Python throws it away.
         self._http = httpx.Client(
-            base_url=cfg.endpoint, timeout=httpx.Timeout(seconds, connect=connect)
+            base_url=cfg.endpoint,
+            timeout=httpx.Timeout(seconds, connect=connect),
+            mounts=web.DIRECT,
         )
         if cfg.via == "direct":
-            from anthropic import Anthropic, Timeout
+            from anthropic import Anthropic, DefaultHttpxClient, Timeout
 
             if not api_key:
                 msg = "via=direct requires an API key from Keychain"
@@ -69,6 +72,7 @@ class ClaudeProvider(Provider):
                 base_url=cfg.endpoint,
                 timeout=Timeout(seconds, connect=connect),
                 max_retries=cfg.max_retries,
+                http_client=DefaultHttpxClient(mounts=dict.fromkeys(web.DIRECT)),
             )
         else:
             self._sdk = None

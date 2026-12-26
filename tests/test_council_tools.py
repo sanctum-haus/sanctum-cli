@@ -14,7 +14,9 @@ from typing import TYPE_CHECKING
 
 import pytest
 
+from sanctum_cli import config
 from sanctum_cli.commands import council_tools as ct
+from sanctum_cli.commands import doctor
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -473,3 +475,13 @@ class TestRealReadTools:
         assert bad.is_error
         cap = ct.REGISTRY["logs_tail"].input_schema["properties"]["lines"]
         assert cap.get("maximum") == 200, "the cap is part of the published schema"
+
+
+def test_the_doctor_of_the_council_names_the_service_user(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The last line counted it, and no line above said what had failed."""
+    row = doctor.ServiceUserRow("FAILED", "run: sanctum service-user install")
+    monkeypatch.setattr(config, "load", lambda: None)
+    monkeypatch.setattr(doctor, "collect", lambda _cfg: doctor.Report([], [], [], row))
+    said = ct._run_sanctum_doctor({})
+    assert "status=FAILED  run: sanctum service-user install" in said
+    assert "1 failed" in said

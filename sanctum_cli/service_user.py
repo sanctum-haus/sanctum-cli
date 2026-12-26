@@ -25,7 +25,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
-from sanctum_cli import config
+from sanctum_cli import config, web
 from sanctum_cli.errors import ConfigError, SanctumError
 
 WAVE1_LABELS: tuple[str, ...] = (
@@ -174,7 +174,7 @@ def _http_status(url: str, timeout: float = 3.0, tls: bool = False) -> int:
         ctx = ssl._create_unverified_context()
     try:
         req = urllib.request.Request(url)
-        with urllib.request.urlopen(req, timeout=timeout, context=ctx) as resp:
+        with web.urlopen(req, timeout=timeout, context=ctx) as resp:
             return int(resp.status)
     except urllib.error.HTTPError as e:
         return int(e.code)

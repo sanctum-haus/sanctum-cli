@@ -29,6 +29,7 @@ import typer
 from rich.console import Console
 from rich.panel import Panel
 
+from sanctum_cli import web
 from sanctum_cli.errors import (
     ExitCode,
     LocalError,
@@ -586,7 +587,7 @@ def find_chromium_browser() -> str:
 
 
 def _find_linkedin_ws(port: int) -> str:
-    with urllib.request.urlopen(f"http://127.0.0.1:{port}/json/list", timeout=5) as resp:
+    with web.urlopen(f"http://127.0.0.1:{port}/json/list", timeout=5) as resp:
         tabs = json.loads(resp.read().decode("utf-8"))
     pages = [t for t in tabs if t.get("type") == "page" and t.get("webSocketDebuggerUrl")]
     for t in pages:

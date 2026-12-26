@@ -33,7 +33,7 @@ from rich.console import Console
 from rich.table import Table
 from rich.text import Text
 
-from sanctum_cli import keychain
+from sanctum_cli import keychain, web
 from sanctum_cli.ship_gates import (
     GateResult,
     GateStatus,
@@ -140,9 +140,7 @@ def _sink_live(name: str) -> bool:
     if name != "chitti":
         return False
     try:
-        with urllib.request.urlopen(
-            "http://127.0.0.1:2188/health", timeout=2.0
-        ) as resp:
+        with web.urlopen("http://127.0.0.1:2188/health", timeout=2.0) as resp:
             return bool(cast("int", resp.status) < 400)
     except (urllib.error.URLError, urllib.error.HTTPError, OSError):
         return False

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import http.server
+import io
 import json
 import threading
 import time
@@ -575,7 +576,7 @@ def test_the_look_at_the_proxy_stays_on_this_mac(
     asked: list[str] = []
     monkeypatch.setattr(st, "_tcp_reachable", lambda *_a: True)
     monkeypatch.setattr(
-        st.urllib.request, "urlopen", lambda req, **_k: asked.append(req.full_url)
+        st.web, "urlopen", lambda req, **_k: asked.append(req.full_url) or io.BytesIO()
     )
     assert st.probe_proxyd().passed
     assert [url.rsplit("/", 1)[1] for url in asked] == ["health"]

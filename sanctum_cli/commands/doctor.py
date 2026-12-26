@@ -17,7 +17,7 @@ import typer
 from rich.console import Console
 from rich.table import Table
 
-from sanctum_cli import brain, config, service_user, upkeep
+from sanctum_cli import brain, config, service_user, upkeep, web
 from sanctum_cli.backends import b2
 from sanctum_cli.errors import ConfigError, LocalError
 from sanctum_cli.keychain import KeychainLockedError
@@ -70,10 +70,8 @@ def _daemon_probes() -> dict[str, str]:
 
 
 def _http_ok(url: str) -> bool:
-    import urllib.request
-
     try:
-        with urllib.request.urlopen(url, timeout=HTTP_PROBE_TIMEOUT_S) as r:
+        with web.urlopen(url, timeout=HTTP_PROBE_TIMEOUT_S) as r:
             return 200 <= getattr(r, "status", 200) < 400
     except Exception:
         return False
@@ -606,7 +604,7 @@ def doctor_command(
                             ).encode("utf-8"),
                             headers={"Content-Type": "application/json"},
                         )
-                        with urllib.request.urlopen(req, timeout=2):
+                        with web.urlopen(req, timeout=2):
                             pass
                     except Exception:
                         pass

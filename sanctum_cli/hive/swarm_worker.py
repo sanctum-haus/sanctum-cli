@@ -21,6 +21,7 @@ from typing import TYPE_CHECKING, Any, Protocol
 
 import httpx
 
+from sanctum_cli import web
 from sanctum_cli.errors import LocalError
 from sanctum_cli.hive.swarm_crypto import (
     UniversalSwarmSigner,
@@ -131,7 +132,9 @@ class LocalMlxInferenceBackend:
 
         t0 = time.monotonic()
         try:
-            with httpx.Client(verify=self._build_ssl_context(), timeout=self._timeout) as client:
+            with httpx.Client(
+                verify=self._build_ssl_context(), timeout=self._timeout, mounts=web.DIRECT
+            ) as client:
                 resp = client.post(
                     self._endpoint,
                     json={

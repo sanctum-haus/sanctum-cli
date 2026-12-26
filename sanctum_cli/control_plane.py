@@ -12,9 +12,10 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
+from sanctum_cli import web
+
 _TOKEN = ("SANCTUM_CONTROL_PLANE_IPC_TOKEN", "SANCTUM_CONTROL_PLANE_TOKEN")
 _TOKEN_FILE = ("SANCTUM_CONTROL_PLANE_IPC_TOKEN_FILE", "SANCTUM_CONTROL_PLANE_TOKEN_FILE")
-_THIS_MAC = {"127.0.0.1", "::1", "localhost"}
 
 
 def _from_the_shell(names: tuple[str, ...]) -> str | None:
@@ -39,7 +40,7 @@ def headers(url: str) -> dict[str, str]:
         host = urllib.parse.urlsplit(url).hostname
     except ValueError:
         return {}
-    known = token() if host in _THIS_MAC else None
+    known = token() if host in web.LOOPBACK else None
     return {"Authorization": f"Bearer {known}"} if known else {}
 
 

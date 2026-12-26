@@ -235,6 +235,16 @@ def test_a_password_comes_back_as_it_was_typed(entry: Callable[[bytes], None], t
     assert keychain.read_password("admin", "router") == typed
 
 
+def test_a_no_at_the_second_look_is_an_error(
+    entry: Callable[[bytes], None], tmp_path: Path
+) -> None:
+    """macOS can ask the person each time. The router never gets the hex in place of the password."""
+    entry("café".encode())
+    (tmp_path / "g").unlink()
+    with pytest.raises(LocalError, match="security CLI failed"):
+        keychain.read_password("admin", "router")
+
+
 def test_a_key_and_a_passphrase_stay_as_they_were_read_before(entry: Callable[[bytes], None]) -> None:
     """A backup that was made with the hex as its passphrase opens only with the hex."""
     entry("café".encode())

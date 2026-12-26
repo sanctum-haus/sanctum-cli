@@ -27,6 +27,7 @@ from urllib.parse import urlparse
 
 import httpx
 
+from sanctum_cli import web
 from sanctum_cli.errors import LocalError, NetworkError, SanctumError, UserError
 from sanctum_cli.mesh.artifact import FILE_DIGEST_DOMAIN, content_hash
 
@@ -335,7 +336,9 @@ def receive_parcel(
             fix="move that file aside, then receive again",
         )
     own_client = client is None
-    http = client if client is not None else httpx.Client(follow_redirects=False, timeout=120.0)
+    http = client if client is not None else httpx.Client(
+        follow_redirects=False, timeout=120.0, mounts=web.DIRECT
+    )
     try:
         last: SanctumError | None = None
         for url in allowed:

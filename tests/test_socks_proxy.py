@@ -10,6 +10,7 @@ import httpx
 import pytest
 
 from sanctum_cli import config
+from sanctum_cli.commands import tailnet
 from sanctum_cli.providers.base import ChatOpts, Message, Provider
 from sanctum_cli.providers.claude import ClaudeProvider
 from sanctum_cli.providers.gemini import GeminiProvider
@@ -30,8 +31,11 @@ class _Socks(socketserver.StreamRequestHandler):
         kind = self.rfile.read(4)[3]
         assert kind == 3, "the name goes to the proxy, not an address"
         host = self.rfile.read(self.rfile.read(1)[0]).decode()
-        self.server.asked.append((host, int.from_bytes(self.rfile.read(2), "big")))  # type: ignore[attr-defined]
+        port = int.from_bytes(self.rfile.read(2), "big")
+        self.server.asked.append((host, port))  # type: ignore[attr-defined]
         self.wfile.write(b"\x05\x00\x00\x01" + bytes(6))
+        if port == 443:  # no certificate here
+            return
         while self.rfile.readline().strip():
             pass
         self.wfile.write(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
@@ -45,7 +49,8 @@ def asked(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[tuple[str, int]]]:
     threading.Thread(target=server.serve_forever, daemon=True).start()
     for name in (*NAMES, "no_proxy", "NO_PROXY"):
         monkeypatch.delenv(name, raising=False)
-    monkeypatch.setenv("all_proxy", f"socks5h://127.0.0.1:{server.server_address[1]}")
+    for name in ("all_proxy", "https_proxy"):
+        monkeypatch.setenv(name, f"socks5h://127.0.0.1:{server.server_address[1]}")
     yield server.asked  # type: ignore[attr-defined]
     server.shutdown()
     server.server_close()
@@ -54,6 +59,13 @@ def asked(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[tuple[str, int]]]:
 def test_a_call_goes_through_it(asked: list[tuple[str, int]]) -> None:
     assert httpx.get("http://feed.example/latest.json").text == "ok"
     assert asked == [("feed.example", 80)]
+
+
+def test_tailscale_gets_its_call_through_it(asked: list[tuple[str, int]]) -> None:
+    """urllib speaks HTTP to such a proxy, and `tailnet creds` then blamed the client ID."""
+    assert tailnet._api_request("GET", "tailnet/-/devices", "a-token") == (0, "")
+    assert tailnet._mint_oauth_token("id", "secret") is None
+    assert asked == [("api.tailscale.com", 443)] * 2
 
 
 def claude(via: str) -> Provider:

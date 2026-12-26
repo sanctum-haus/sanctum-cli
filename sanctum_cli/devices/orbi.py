@@ -125,7 +125,8 @@ _ORBI_MARKERS = ("Model=RBR", "Model=RBS", "Model=RBK")  # router / satellite / 
 def _default_orbi_get(url: str) -> str:
     """GET the unauthenticated NETGEAR currentsetting banner (or "" on error)."""
     try:
-        resp = httpx.get(url, timeout=_FINGERPRINT_TIMEOUT_S)
+        # The router of this network: a proxy would ask the one in its own network.
+        resp = httpx.get(url, timeout=_FINGERPRINT_TIMEOUT_S, trust_env=False)
     except (httpx.HTTPError, OSError):
         return ""
     return resp.text

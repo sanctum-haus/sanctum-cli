@@ -117,7 +117,14 @@ def test_pairing_rejects_non_http_and_userinfo_and_disables_redirects(
 
     r_ok = screen_time.validate_firewalla_pairing("http://127.0.0.1:1984/", "tok")
     assert r_ok.ok is True
-    assert seen_kwargs == [{"headers": {"Authorization": "Bearer tok"}, "timeout": 10.0, "follow_redirects": False}]
+    assert seen_kwargs == [
+        {
+            "headers": {"Authorization": "Bearer tok"},
+            "timeout": 10.0,
+            "follow_redirects": False,
+            "trust_env": False,
+        }
+    ]
 
 
 # ── the wizard asks only when a bridge answers ─────────────────────────────────

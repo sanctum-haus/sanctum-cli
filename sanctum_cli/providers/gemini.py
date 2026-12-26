@@ -19,6 +19,7 @@ from typing import TYPE_CHECKING, Any, cast
 
 import httpx
 
+from sanctum_cli import web
 from sanctum_cli.providers.base import (
     ENDED_EARLY,
     Capability,
@@ -87,7 +88,10 @@ class GeminiProvider(Provider):
                     base_url=address,
                     api_version=version,
                     timeout=int(cfg.timeout_s * 1000),
-                    client_args={"event_hooks": {"request": [self._connect_soon]}},
+                    client_args={
+                        "event_hooks": {"request": [self._connect_soon]},
+                        "trust_env": web.outside(address),
+                    },
                 ),
             )
             self._http: httpx.Client | None = None
@@ -98,6 +102,7 @@ class GeminiProvider(Provider):
                 timeout=httpx.Timeout(
                     float(cfg.timeout_s), connect=connect_timeout(cfg.timeout_s)
                 ),
+                mounts=web.DIRECT,
             )
 
     def _connect_soon(self, request: Any) -> None:
