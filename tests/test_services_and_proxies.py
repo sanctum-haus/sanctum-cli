@@ -170,6 +170,12 @@ def test_a_stopped_service_stays_stopped(mac: Mac) -> None:
     assert "NO_PROXY" in mac.env(CHI)
 
 
+def test_a_job_that_macos_refuses_does_not_count(mac: Mac, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The next heartbeat brings a lost service back."""
+    monkeypatch.setattr(haus_cmd, "load_job", lambda _path, label: label != CHI and mac.load_job(_path, label))
+    assert haus_cmd.let_services_ask_directly() == ASK_OTHERS[:-1]
+
+
 @pytest.mark.parametrize("name", ["NO_PROXY", "no_proxy"])
 def test_the_exceptions_of_the_user_stay(mac: Mac, name: str) -> None:
     spec = plistlib.loads(mac.files()[CHI])
@@ -204,7 +210,7 @@ def test_a_job_that_nobody_can_read_is_left_alone(mac: Mac, content: bytes | Non
 
 def test_a_full_disk_leaves_every_job_as_it_is(mac: Mac, monkeypatch: pytest.MonkeyPatch) -> None:
     def full(self: Path, _data: bytes) -> int:
-        self.touch()
+        self.open("wb").close()
         raise OSError(errno.ENOSPC, "No space left on device")
 
     before = mac.files()
@@ -234,10 +240,18 @@ def test_a_house_looks_after_its_own_jobs(mac: Mac, house: str, monkeypatch: pyt
 def test_an_older_install_gets_them_by_itself(
     words: list[str], does: bool, mac: Mac, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    def suite(**_k: object) -> tuple[bool, str]:
+        assert mac.loaded == (ASK_OTHERS if does else []), "first, so they answer before the self-test"
+        return True, "nothing new"
+
     monkeypatch.setattr(haus_cmd, "is_rust_suite_installed", lambda: True)
-    monkeypatch.setattr(haus_cmd, "update_rust_suite_if_needed", lambda **_k: (True, "nothing new"))
+    monkeypatch.setattr(haus_cmd, "update_rust_suite_if_needed", suite)
     monkeypatch.setattr(haus_cmd, "post_r2d2_heartbeat", lambda: True)
     monkeypatch.setattr(haus_cmd.upkeep, "run", lambda *_a, **_k: [])
-    res = CliRunner().invoke(app, words)
-    assert res.exit_code == 0, res.output
+    said = []
+    for _ in range(2):
+        res = CliRunner().invoke(app, words)
+        assert res.exit_code == 0, res.output
+        said.append("10 services started again" in res.output)
     assert mac.loaded == (ASK_OTHERS if does else [])
+    assert said == [does and words[0] == "update", False]

@@ -247,6 +247,7 @@ ASKS: list[Callable[[], object]] = [
         {"no_proxy": "localhost,[::1]"},
         {"no_proxy": "::1/128,fe80::/10"},
         {"all_proxy": "socks4://127.0.0.1:9"},
+        {"no_proxy": "::1/128", "http_proxy": "", "all_proxy": "HERE"},
     ],
 )
 def test_what_httpx_cannot_read_in_the_shell_stops_no_call(
@@ -256,7 +257,7 @@ def test_what_httpx_cannot_read_in_the_shell_stops_no_call(
     with web_server() as (address, asked):
         monkeypatch.setenv("http_proxy", address.removeprefix("http://"))
         for name, value in shell.items():
-            monkeypatch.setenv(name, value)
+            monkeypatch.setenv(name, value.replace("HERE", address))
         with contextlib.suppress(TypeError, AttributeError):  # "{}" is no answer of a model
             ask()
     assert asked and all(INTERNET in line for line in asked)
@@ -421,6 +422,7 @@ def test_what_is_outside(url: str, outside: bool) -> None:
         ("http://192.168.1.50:8123/", False),
         ("http://printer/", False),
         ("http://api.example/", True),
+        ("http://my.atlan/", True),
         ("http://10.1.2.3/", True),
     ],
 )
@@ -428,7 +430,7 @@ def test_what_is_outside(url: str, outside: bool) -> None:
     "exceptions",
     [
         ".lan, 192.168.1.50, printer",
-        "*.LAN, 192.168.0.0/16, printer",
+        "*.LAN, 192.168.7.7/16, printer",
         "::1/128, *.lan, 192.168.1.0/24, 10.0.0.0/99, printer",  # httpx cannot read the first one
         ["*.lan", "192.168/16"],  # in the settings of macOS, where a name without a dot counts too
     ],

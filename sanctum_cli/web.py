@@ -98,9 +98,6 @@ class _Line:
             self._answers, timeout = self._answers - 1, self._limit
         return self._stream.read(max_bytes, timeout)
 
-    def write(self, buffer: bytes, timeout: float | None = None) -> None:
-        self._stream.write(buffer, self._limit if self._answers else timeout)
-
     def __getattr__(self, name: str) -> Any:
         return getattr(self._stream, name)
 

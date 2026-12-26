@@ -352,7 +352,8 @@ def test_a_job_of_another_lane_is_never_touched(
 
 def test_a_missing_or_broken_job_file_is_left_alone(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     plist, loads = _suite(tmp_path, monkeypatch, runs=True)
-    for content in ("not a plist", "<?xml version='1.0'?><!-- a -- b --><plist><dict/></plist>"):
+    broken = "<?xml version='1.0'?><!-- a -- b --><plist><dict/></plist>"
+    for content in ("not a plist", broken, plistlib.dumps(["a list"]).decode()):
         plist.write_text(content)
         assert haus_cmd.refresh_force_flow_agent() is False
         assert plist.read_text() == content
