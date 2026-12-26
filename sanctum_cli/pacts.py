@@ -30,6 +30,7 @@ from urllib.parse import urlparse
 
 import httpx
 
+from sanctum_cli import web
 from sanctum_cli.errors import LocalError, UserError
 
 MAX_PACT_TTL_DAYS = 30
@@ -696,6 +697,10 @@ def _ha_headers() -> dict[str, str]:
     return {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
 
 
+def _call(method: str, url: str, headers: dict[str, str], body: Any = None) -> httpx.Response:
+    return httpx.request(method, url, headers=headers, json=body, timeout=10.0, **web.way(url))
+
+
 def restore_pact_baseline(pact: UlyssesPact, *, dry_run: bool = False) -> dict[str, Any]:
     """Immediately restore an actuator to its clean baseline (Art. IV s5 / Art. IX s5)."""
     if pact.actuator_kind == "network_slow_lane":
@@ -704,13 +709,13 @@ def restore_pact_baseline(pact: UlyssesPact, *, dry_run: bool = False) -> dict[s
             url = f"{_firewalla_bridge_url()}/host/{mac_addr}/unthrottle"
             if dry_run:
                 return {"restored": True, "dry_run": True, "method": "POST", "url": url}
-            resp = httpx.post(url, headers=_firewalla_bridge_headers(), json={}, timeout=10.0)
+            resp = _call("POST", url, _firewalla_bridge_headers(), {})
             resp.raise_for_status()
             return {"restored": True, "status_code": resp.status_code, "url": url}
         url = f"{_screen_time_url()}/screen/slowlane/{pact.target}"
         if dry_run:
             return {"restored": True, "dry_run": True, "method": "DELETE", "url": url}
-        resp = httpx.delete(url, headers=_screen_time_headers(), timeout=10.0)
+        resp = _call("DELETE", url, _screen_time_headers())
         resp.raise_for_status()
         return {"restored": True, "status_code": resp.status_code, "url": url}
 
@@ -726,7 +731,7 @@ def restore_pact_baseline(pact: UlyssesPact, *, dry_run: bool = False) -> dict[s
             }
             if dry_run:
                 return {"restored": True, "dry_run": True, "url": url, "body": body}
-            resp = httpx.post(url, headers=_ha_headers(), json=body, timeout=10.0)
+            resp = _call("POST", url, _ha_headers(), body)
             resp.raise_for_status()
             return {"restored": True, "status_code": resp.status_code, "url": url}
         return {"restored": True, "dry_run": dry_run, "note": f"{domain} requires no reset"}
@@ -773,7 +778,7 @@ def fire_pact(
             if dry_run:
                 result = {"fired": False, "dry_run": True, "method": "POST", "url": url, "body": body}
             else:
-                resp = httpx.post(url, headers=_firewalla_bridge_headers(), json=body, timeout=10.0)
+                resp = _call("POST", url, _firewalla_bridge_headers(), body)
                 resp.raise_for_status()
                 result = {"fired": True, "status_code": resp.status_code, "response": resp.json()}
         else:
@@ -786,7 +791,7 @@ def fire_pact(
             if dry_run:
                 result = {"fired": False, "dry_run": True, "method": "POST", "url": url, "body": body}
             else:
-                resp = httpx.post(url, headers=_screen_time_headers(), json=body, timeout=10.0)
+                resp = _call("POST", url, _screen_time_headers(), body)
                 resp.raise_for_status()
                 result = {"fired": True, "status_code": resp.status_code, "response": resp.json()}
     elif pact.actuator_kind == "ha_light_chime":
@@ -808,7 +813,7 @@ def fire_pact(
         if dry_run:
             result = {"fired": False, "dry_run": True, "method": "POST", "url": url, "body": body}
         else:
-            resp = httpx.post(url, headers=_ha_headers(), json=body, timeout=10.0)
+            resp = _call("POST", url, _ha_headers(), body)
             resp.raise_for_status()
             result = {"fired": True, "status_code": resp.status_code, "url": url}
     else:

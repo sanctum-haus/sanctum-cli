@@ -26,11 +26,53 @@ if TYPE_CHECKING:
 
 
 CONNECT_TIMEOUT_S = 5.0
+HEALTH_TIMEOUT_S = 10.0
 
 
 def connect_timeout(seconds: float) -> float:
     """An answer can take minutes, a connection can not: the next model waits for the end of it."""
     return min(float(seconds), CONNECT_TIMEOUT_S)
+
+
+def is_timeout(exc: BaseException | None) -> bool:
+    """The call ended because a time limit ran out."""
+    while exc is not None:
+        if any(
+            cls.__name__ in ("TimeoutException", "APITimeoutError", "TimeoutError")
+            for cls in type(exc).__mro__
+        ):
+            return True
+        exc = exc.__cause__
+    return False
+
+
+def is_connect_timeout(exc: BaseException | None) -> bool:
+    """The limit for opening a connection ran out."""
+    while exc is not None:
+        if any(cls.__name__ == "ConnectTimeout" for cls in type(exc).__mro__):
+            return True
+        exc = exc.__cause__
+    return False
+
+
+def no_connection(
+    exc: BaseException,
+    who: str,
+    *,
+    elapsed: float,
+    timeout_s: float,
+) -> ConnectionError | None:
+    """Turn a connect-phase timeout into a connection error without a wrong timeout number.
+
+    A dead SOCKS tunnel ends during its handshake after the short connect limit while the client
+    can report the longer answer limit.
+    """
+    if not is_timeout(exc):
+        return None
+    connect_s = connect_timeout(timeout_s)
+    if is_connect_timeout(exc) or (connect_s < timeout_s and elapsed < timeout_s * 0.9):
+        return ConnectionError(f"could not connect to {who}: connection timed out")
+    return None
 
 
 class Capability(Flag):
@@ -213,7 +255,7 @@ class Provider(ABC):
         than once and safe to skip. Prevents leaked sockets when a provider is
         built for a one-off probe (e.g. ``doctor``/status health checks) and
         then discarded — otherwise the pooled httpx connection lingers to GC."""
-        for attr in ("_http", "_client"):
+        for attr in ("_http", "_client", "_sdk"):
             client = getattr(self, attr, None)
             close = getattr(client, "close", None)
             if callable(close):

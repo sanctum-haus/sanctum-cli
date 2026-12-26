@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
+import io
 import plistlib
+import urllib.error
+from email.message import Message
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 from typer.testing import CliRunner
@@ -36,6 +40,13 @@ def test_cli_only_not_applicable(monkeypatch, tmp_path):
     report = su.check_wave1()
     assert report.applicable is False
     assert report.ok is True
+
+
+def test_a_service_that_wants_a_token_is_there(monkeypatch):
+    url = "http://127.0.0.1:2188/fluid"
+    refusal = urllib.error.HTTPError(url, 401, "Unauthorized", Message(), io.BytesIO(b"a token"))
+    monkeypatch.setattr(su.web, "urlopen", Mock(side_effect=refusal))
+    assert su._http_status(url) == 401 and refusal.closed
 
 
 def test_wave1_fail_when_user_missing(monkeypatch):
@@ -138,10 +149,14 @@ def test_the_checks_name_the_way_back_too(
     assert not probe.passed
     assert probe.detail.endswith(f"Remove them: {after_the_old_install}")
     monkeypatch.setattr(doctor, "haus_tier_present", lambda: True)
-    doctor._print_service_user_wave1()
+    row = doctor._service_user()
+    doctor._print_service_user(row)
     said = capsys.readouterr().out
     assert after_the_old_install in said
     assert "service-user install" not in said
+    report = doctor.Report([], [], [], row)  # it said "operational" and "0 failed" below this line
+    assert report.overall == "FAILED"
+    assert doctor.render_brief(report).endswith(" · 1 failed")
     checks = [self_test.Probe("service user", self_test.probe_service_user_wave1)]
     monkeypatch.setattr(self_test, "PROBES", checks)
     assert after_the_old_install in runner.invoke(app, ["self-test"]).output

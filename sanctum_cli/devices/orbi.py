@@ -33,7 +33,7 @@ from typing import TYPE_CHECKING, Any
 
 import httpx
 
-from sanctum_cli import keychain
+from sanctum_cli import keychain, web
 from sanctum_cli.devices import registry
 from sanctum_cli.devices.base import (
     Capability,
@@ -94,6 +94,7 @@ def _make_client(creds: Creds) -> Any:
     password (``connect`` reads it from the Keychain before calling here).
     """
     try:
+        import requests  # pynetgear asks the router with it
         from pynetgear import Netgear
     except ImportError as exc:  # pragma: no cover - exercised only without the dep
         msg = "pynetgear is required to talk to a NETGEAR Orbi"
@@ -102,7 +103,16 @@ def _make_client(creds: Creds) -> Any:
             fix="install the transport: pip install pynetgear",
         ) from exc
 
-    return Netgear(
+    class Router(Netgear):  # type: ignore[misc]
+        def _post_request(self, headers: dict[str, str], message: str) -> Any:
+            """As in pynetgear. But a proxy would ask the router in its own network."""
+            with requests.Session() as session:
+                session.trust_env = False
+                return session.post(
+                    self.soap_url, headers=headers, data=message, timeout=30, verify=False
+                )
+
+    return Router(
         password=creds.secret or "",
         host=creds.host,
         user=creds.username,
@@ -125,7 +135,8 @@ _ORBI_MARKERS = ("Model=RBR", "Model=RBS", "Model=RBK")  # router / satellite / 
 def _default_orbi_get(url: str) -> str:
     """GET the unauthenticated NETGEAR currentsetting banner (or "" on error)."""
     try:
-        resp = httpx.get(url, timeout=_FINGERPRINT_TIMEOUT_S)
+        # The router of this network: a proxy would ask the one in its own network.
+        resp = httpx.get(url, timeout=_FINGERPRINT_TIMEOUT_S, **web.way(url, direct=True))
     except (httpx.HTTPError, OSError):
         return ""
     return resp.text
@@ -206,7 +217,7 @@ class OrbiProvider:
         # the default behavior is unchanged).
         account = creds.username or KEYCHAIN_ACCOUNT
         service = creds.keychain_service or KEYCHAIN_SERVICE
-        password = creds.secret or keychain.read(account=account, service=service)
+        password = creds.secret or keychain.read_password(account=account, service=service)
         authed = Creds(
             host=creds.host,
             username=creds.username,

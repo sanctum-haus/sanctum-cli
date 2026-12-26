@@ -22,18 +22,19 @@ the conservative side for the two gates that need future work:
 from __future__ import annotations
 
 import shlex
+import ssl
 import subprocess
 import urllib.error
-import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
+import httpx
 from rich.console import Console
 from rich.table import Table
 from rich.text import Text
 
-from sanctum_cli import keychain
+from sanctum_cli import keychain, web
 from sanctum_cli.ship_gates import (
     GateResult,
     GateStatus,
@@ -140,9 +141,7 @@ def _sink_live(name: str) -> bool:
     if name != "chitti":
         return False
     try:
-        with urllib.request.urlopen(
-            "http://127.0.0.1:2188/health", timeout=2.0
-        ) as resp:
+        with web.urlopen("http://127.0.0.1:2188/health", timeout=2.0) as resp:
             return bool(cast("int", resp.status) < 400)
     except (urllib.error.URLError, urllib.error.HTTPError, OSError):
         return False
@@ -162,11 +161,12 @@ def _docs_resolves(url: str) -> bool:
     if not url.startswith(("http://", "https://")):
         return Path(url).is_file()
     try:
-        req = urllib.request.Request(url, method="HEAD")
-        with urllib.request.urlopen(req, timeout=2.0) as resp:
-            return bool(cast("int", resp.status) < 400)
-    except (urllib.error.URLError, urllib.error.HTTPError, OSError):
+        # The certificates of Python: with Homebrew, they include those of a company.
+        known = ssl.create_default_context()
+        answer = httpx.head(url, timeout=2.0, follow_redirects=True, **web.way(url, known))
+    except (httpx.HTTPError, httpx.InvalidURL, OSError, ValueError):
         return False
+    return answer.status_code < 400
 
 
 def _demo_exits_zero(demo: str) -> bool:

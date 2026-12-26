@@ -7,13 +7,14 @@ is the order in which the services themselves look for it.
 from __future__ import annotations
 
 import os
-import urllib.parse
+import urllib.error
 import urllib.request
 from pathlib import Path
 
+from sanctum_cli import web
+
 _TOKEN = ("SANCTUM_CONTROL_PLANE_IPC_TOKEN", "SANCTUM_CONTROL_PLANE_TOKEN")
 _TOKEN_FILE = ("SANCTUM_CONTROL_PLANE_IPC_TOKEN_FILE", "SANCTUM_CONTROL_PLANE_TOKEN_FILE")
-_THIS_MAC = {"127.0.0.1", "::1", "localhost"}
 
 
 def _from_the_shell(names: tuple[str, ...]) -> str | None:
@@ -34,11 +35,7 @@ def token() -> str | None:
 
 def headers(url: str) -> dict[str, str]:
     """The header for a call to ``url``. Another machine never gets the token of this Mac."""
-    try:
-        host = urllib.parse.urlsplit(url).hostname
-    except ValueError:
-        return {}
-    known = token() if host in _THIS_MAC else None
+    known = token() if web.this_mac(url) else None
     return {"Authorization": f"Bearer {known}"} if known else {}
 
 
@@ -56,5 +53,9 @@ def straight(request: urllib.request.Request | str, *, timeout: float) -> bytes:
     """Never through a proxy of the shell: it does not reach the 127.0.0.1 of this Mac, and it would
     read the token."""
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-    with opener.open(request, timeout=timeout) as answer:
-        return bytes(answer.read())
+    try:
+        with opener.open(request, timeout=timeout) as answer:
+            return bytes(answer.read())
+    except urllib.error.HTTPError as refusal:  # it is an answer too, with a connection of its own
+        refusal.close()
+        raise

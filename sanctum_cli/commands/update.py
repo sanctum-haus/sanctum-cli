@@ -134,6 +134,8 @@ def _update_parts(*, dry_run: bool, skip_self_test: bool, cli_only: bool) -> Non
     extra_failed = False
     if not cli_only and haus_cmd.is_rust_suite_installed():
         console.print("[bold]Step 2a.[/] Sanctum Rust Engine suite (sanctum-rs)")
+        if not dry_run and (again := haus_cmd.let_services_ask_directly()):
+            console.print(f"  {len(again)} services started again, with new settings for a proxy")
         r_ok, r_msg = haus_cmd.update_rust_suite_if_needed(dry_run=dry_run)
         if r_ok:
             console.print(f"  {r_msg}")

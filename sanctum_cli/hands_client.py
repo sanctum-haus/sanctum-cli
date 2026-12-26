@@ -130,7 +130,7 @@ def _uds_request(
 
     transport = httpx.HTTPTransport(uds=str(sock))
     try:
-        with httpx.Client(transport=transport, timeout=timeout) as client:
+        with httpx.Client(transport=transport, timeout=timeout, trust_env=False) as client:
             resp = client.request(
                 method,
                 f"http://hands.local{endpoint}",

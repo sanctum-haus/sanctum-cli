@@ -70,6 +70,8 @@ class Mac:
         return httpx.Response(200, content=self.newest.archive)
 
     def launchctl(self, argv: list[str], **_kwargs: Any) -> subprocess.CompletedProcess[str]:
+        if argv[:2] == ["launchctl", "getenv"]:
+            return subprocess.CompletedProcess(argv, 0, "", "")
         assert argv[:3] == ["launchctl", "kickstart", "-k"], argv
         program = dict(haus_cmd.CORE_LAUNCHAGENTS).get(argv[3].split("/")[-1])
         if program is None or program in self.stopped:

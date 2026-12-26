@@ -18,6 +18,7 @@ from typer.testing import CliRunner
 from sanctum_cli import config, keychain
 from sanctum_cli.cli import app
 from sanctum_cli.commands import crypto_cmd, node, tailnet
+from sanctum_cli.errors import NetworkError
 from sanctum_cli.net.tailnet import (
     AclDrift,
     CredState,
@@ -249,6 +250,25 @@ def test_a_credential_that_nobody_made_is_no_fault(
     assert rows["API credential"][0] == "DOWN" and rows["Key storage"][0] == "ATTENTION"
 
 
+@pytest.mark.parametrize("key", ["TS_OAUTH_CLIENT_ID", "TS_API_KEY"])
+def test_without_an_answer_the_doctor_does_not_know(
+    new_mac: Path, monkeypatch: pytest.MonkeyPatch, key: str
+) -> None:
+    """It says nothing about the credential."""
+    policy = new_mac / "acl.hujson"
+    policy.write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(tailnet, "_acl_path", lambda: policy)
+    monkeypatch.setattr(tailnet, "_tailscale", lambda *_a, **_k: None)
+    monkeypatch.setattr(tailnet, "_api_request", lambda *_a, **_k: (0, ""))
+    monkeypatch.setenv(key, "a-value")
+    monkeypatch.setenv("TS_OAUTH_SECRET", "a-secret")
+    _, rows = _doctor()
+    assert rows["API credential"] == rows["ACL drift"] == (
+        "UNKNOWN",
+        "could not reach the Tailscale API",
+    )
+
+
 # ─── the place of the policy ──────────────────────────────────────────
 
 
@@ -377,6 +397,23 @@ def test_creds_fails_when_token_mint_fails() -> None:
     ):
         result = runner.invoke(app, ["tailnet", "creds"], input="cid\ncsec\n")
     assert result.exit_code != 0
+    store.assert_not_called()
+
+
+@pytest.mark.parametrize("token", ["", "tok"], ids=["at once", "after the token"])
+def test_without_an_answer_creds_does_not_blame_the_client_id(
+    monkeypatch: pytest.MonkeyPatch, token: str
+) -> None:
+    store = MagicMock()
+    monkeypatch.setattr(tailnet, "_open_url", MagicMock())
+    monkeypatch.setattr(tailnet, "_store_creds", store)
+    monkeypatch.setattr(tailnet, "_tailscale", lambda *_a, **_k: None)
+    if token:
+        monkeypatch.setattr(tailnet, "_mint_oauth_token", lambda *_a: token)
+    result = runner.invoke(app, ["tailnet", "creds"], input="cid\ncsec\n")
+    assert result.exit_code == NetworkError.exit_code
+    assert "could not reach the Tailscale API" in result.output
+    assert "stray space" not in result.output and "scope(s)" not in result.output
     store.assert_not_called()
 
 

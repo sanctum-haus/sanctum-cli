@@ -33,7 +33,7 @@ from typing import Any, cast
 
 import httpx
 
-from sanctum_cli import config, keychain
+from sanctum_cli import config, keychain, web
 from sanctum_cli.errors import NetworkError, ProviderError, UserError
 
 DEFAULT_TIMEOUT_S = 30.0
@@ -95,7 +95,9 @@ class BridgeClient:
     def _client(self) -> httpx.Client:
         if self._http is None:
             self._http = httpx.Client(
-                timeout=self._timeout, headers={"User-Agent": USER_AGENT}
+                timeout=self._timeout,
+                headers={"User-Agent": USER_AGENT},
+                **web.way(self.base_url),
             )
         return self._http
 

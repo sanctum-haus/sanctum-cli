@@ -7,6 +7,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.28] - 2026-12-26
+
+### Added
+
+- **The password of your Bell hub or your Orbi can have a letter such as `é` or `€`.**
+
+### Fixed
+
+- **A proxy in the shell or in the settings of macOS does not stop the services of this Mac.** Sanctum asks
+  them directly now, and they ask each other directly. The same goes for your router, and for a device whose
+  name ends in `.local`. The internet goes through the proxy. Only the checks of your network ask for your
+  public address and your speed directly, because a proxy would show its own.
+- **The exceptions in the settings of macOS count,** and so does a range of addresses or a `*.name` in
+  `NO_PROXY`.
+- **Models, the update check and `sanctum tailnet` work with a SOCKS proxy in the shell,** as `ssh -D` gives
+  one. Models and the update check stopped with an error, and `sanctum tailnet` failed or went past it. When
+  the tunnel is dead, each of them ends after some seconds.
+- **`sanctum doctor` ends with its table when Claude or Gemini does not answer.** It stopped with an error.
+- **`sanctum net speedtest` says when the server of the test did not answer.** It spoke of a number, and there
+  was none. When that server limits the tests from your address, it says that.
+- **`sanctum tailnet` and `sanctum setup` say when Tailscale does not answer.** They blamed the client ID or
+  the credential.
+- **`sanctum doctor` counts the separate service user in its last line.** It could say FAILED, and "0 failed"
+  below it. `sanctum doctor --json` has it as `service_user`.
+
 ## [1.0.27] - 2026-12-26
 
 ### Added
@@ -946,7 +971,8 @@ the commands that need a full Sanctum haus.
 - self-test coder-cathedral probe repointed `:1338` → `:3301` (the retired
   coder-14b stale endpoint).
 
-[Unreleased]: https://github.com/sanctum-haus/sanctum-cli/compare/v1.0.27...HEAD
+[Unreleased]: https://github.com/sanctum-haus/sanctum-cli/compare/v1.0.28...HEAD
+[1.0.28]: https://github.com/sanctum-haus/sanctum-cli/compare/v1.0.27...v1.0.28
 [1.0.27]: https://github.com/sanctum-haus/sanctum-cli/compare/v1.0.26...v1.0.27
 [1.0.26]: https://github.com/sanctum-haus/sanctum-cli/compare/v1.0.25...v1.0.26
 [1.0.25]: https://github.com/sanctum-haus/sanctum-cli/compare/v1.0.24...v1.0.25

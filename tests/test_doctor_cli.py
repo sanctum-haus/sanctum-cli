@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import itertools
 import json
 import subprocess
+import time
+from types import SimpleNamespace
 from typing import TYPE_CHECKING
 from unittest.mock import patch
 
@@ -241,6 +244,24 @@ def test_a_provider_that_nobody_set_up_is_no_fault(
     assert others == {("REPORTING", "not set up")}
 
 
+def test_a_slow_provider_does_not_end_the_report(
+    minimal_instance_yaml: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Here every look at the clock takes 100 s. Each check has its own limit, and `doctor` had 1 more
+    for all of them: "TimeoutError: 1 (of 3) futures unfinished"."""
+
+    class Slow(_Fake):
+        def health(self) -> HealthSnapshot:
+            time.sleep(0.1)
+            return super().health()
+
+    clock = SimpleNamespace(monotonic=itertools.count(step=100).__next__)
+    monkeypatch.setattr("concurrent.futures._base.time", clock)
+    monkeypatch.setattr("sanctum_cli.commands.doctor.make_provider", lambda *_a: Slow(ok=True))
+    rows = doctor._providers(config.load(minimal_instance_yaml))
+    assert [row.name for row in rows] == ["claude", "gemini", "mlx_local"]
+
+
 @pytest.mark.parametrize("where", ["settings", "shell"])
 def test_1_wrong_address_does_not_hide_the_other_rows(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, where: str
@@ -270,7 +291,7 @@ def test_1_wrong_address_does_not_hide_the_other_rows(
     assert set(rows) == {"claude", "gemini", "mlx_local"}
     assert rows["gemini"]["status"] == "UNKNOWN"
     assert rows["gemini"]["detail"] == "the address of gemini, or of the proxy in your shell, is not valid"
-    assert rows["claude"]["status"] == ("UNKNOWN" if where == "shell" else "OPERATIONAL")
+    assert rows["claude"]["status"] == "OPERATIONAL"  # its address begins with https
     assert "s3cret" not in result.output
 
 

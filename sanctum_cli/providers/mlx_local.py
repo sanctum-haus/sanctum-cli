@@ -14,7 +14,7 @@ from urllib.parse import urlparse
 
 import httpx
 
-from sanctum_cli import brain, proxyd
+from sanctum_cli import brain, proxyd, web
 from sanctum_cli.providers.base import (
     ENDED_EARLY,
     Capability,
@@ -25,6 +25,7 @@ from sanctum_cli.providers.base import (
     Usage,
     connect_timeout,
     lines_of,
+    no_connection,
 )
 
 if TYPE_CHECKING:
@@ -82,6 +83,7 @@ class MlxLocalProvider(Provider):
 
     def __init__(self, cfg: MlxLocalProviderConfig) -> None:
         self._cfg = cfg
+        self._attempt_started: float | None = None
         verify: ssl.SSLContext | bool = True
         headers: dict[str, str] = {}
         self.model = cfg.model
@@ -99,10 +101,14 @@ class MlxLocalProvider(Provider):
             base_url=cfg.endpoint,
             timeout=httpx.Timeout(float(cfg.timeout_s), connect=connect_timeout(cfg.timeout_s)),
             headers=headers,
-            verify=verify,
             follow_redirects=False,
-            trust_env=not is_proxy,
+            event_hooks={"request": [self._note_attempt]},
+            **web.way(cfg.endpoint, verify, direct=is_proxy),
         )
+
+    def _note_attempt(self, _request: Any) -> None:
+        """Record when an HTTP attempt starts so connect timeouts stay distinct from read limits."""
+        self._attempt_started = time.monotonic()
 
     def _body(self, messages: list[Message], opts: ChatOpts) -> dict[str, Any]:
         body: dict[str, Any] = {
@@ -131,7 +137,17 @@ class MlxLocalProvider(Provider):
                 yield answer
             return
 
-        response = self._client.post("/v1/chat/completions", json=body)
+        self._attempt_started = None
+        started = time.monotonic()
+        try:
+            response = self._client.post("/v1/chat/completions", json=body)
+        except Exception as exc:
+            elapsed = time.monotonic() - (self._attempt_started or started)
+            if err := no_connection(
+                exc, "the server", elapsed=elapsed, timeout_s=float(self._cfg.timeout_s)
+            ):
+                raise err from exc
+            raise
         response.raise_for_status()
         data = response.json()
         choices = data.get("choices") or []
@@ -144,36 +160,54 @@ class MlxLocalProvider(Provider):
     def _words(self, body: dict[str, Any]) -> Iterator[str]:
         """The answer word by word. Our own engine always says how it ended."""
         ended = None
-        with self._client.stream("POST", "/v1/chat/completions", json=body) as response:
-            if response.is_error:
-                response.read()  # the reason stands in the body
-            response.raise_for_status()
-            for line in lines_of(response):
-                if not line.startswith("data:"):
-                    continue
-                payload = line[len("data:"):].strip()
-                if payload == "[DONE]":
-                    break
-                try:
-                    obj = json.loads(payload)
-                except json.JSONDecodeError:
-                    continue
-                if problem := obj.get("error"):
-                    if not self.is_proxy:
-                        raise ServerError(brain.words_of(problem))
-                    ended = _why_it_broke_off(problem)
-                    self.stop_reason = ended
-                    continue
-                choices = obj.get("choices") or []
-                if not choices:
-                    continue
-                if reason := choices[0].get("finish_reason"):
-                    ended = reason
-                    self.stop_reason = ENDED_EARLY.get(reason)
-                delta = choices[0].get("delta") or {}
-                text = delta.get("content")
-                if text:
-                    yield text
+        self._attempt_started = None
+        started = time.monotonic()
+        got_chunk = False
+        try:
+            with self._client.stream("POST", "/v1/chat/completions", json=body) as response:
+                if response.is_error:
+                    response.read()  # the reason stands in the body
+                response.raise_for_status()
+                for line in lines_of(response):
+                    if not line.startswith("data:"):
+                        continue
+                    payload = line[len("data:"):].strip()
+                    if payload == "[DONE]":
+                        break
+                    try:
+                        obj = json.loads(payload)
+                    except json.JSONDecodeError:
+                        continue
+                    if problem := obj.get("error"):
+                        if not self.is_proxy:
+                            raise ServerError(brain.words_of(problem))
+                        ended = _why_it_broke_off(problem)
+                        self.stop_reason = ended
+                        continue
+                    choices = obj.get("choices") or []
+                    if not choices:
+                        continue
+                    if reason := choices[0].get("finish_reason"):
+                        ended = reason
+                        self.stop_reason = ENDED_EARLY.get(reason)
+                    delta = choices[0].get("delta") or {}
+                    text = delta.get("content")
+                    if text:
+                        got_chunk = True
+                        yield text
+        except Exception as exc:
+            elapsed = time.monotonic() - (self._attempt_started or started)
+            if (
+                not self.is_proxy
+                and not got_chunk
+                and (
+                    err := no_connection(
+                        exc, "the server", elapsed=elapsed, timeout_s=float(self._cfg.timeout_s)
+                    )
+                )
+            ):
+                raise err from exc
+            raise
         if self.is_proxy and not ended:
             self.stop_reason = "broke off"
 

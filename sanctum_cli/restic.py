@@ -15,8 +15,9 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
+from urllib.parse import urlsplit
 
-from sanctum_cli import config, keychain
+from sanctum_cli import config, keychain, web
 from sanctum_cli.backends import b2 as _b2
 from sanctum_cli.backends import gdrive as _gdrive
 from sanctum_cli.backends import r2 as _r2
@@ -51,6 +52,11 @@ def restic_env_for_repo_path(
     env = dict(os.environ if base_env is None else base_env)
     env["RESTIC_PASSWORD"] = password
     env["RESTIC_REPOSITORY"] = repo  # for `address_for`
+    address = repo.partition(":")[2]  # rest:http://nas.local:8000/ or s3:http://nas.local:9000/store
+    if not web.outside(address):  # restic knows such an exception only from the shell
+        known = env.get("NO_PROXY") or env.get("no_proxy") or ""
+        near = urlsplit(address).hostname or ""
+        env["NO_PROXY"] = env["no_proxy"] = f"{known},{near}".strip(",")
     if repo.startswith("b2:"):
         env["B2_ACCOUNT_ID"] = _read_cached(
             _b2.KEYCHAIN_ACCOUNT, _b2.KEYCHAIN_SERVICE_KEY_ID, cache

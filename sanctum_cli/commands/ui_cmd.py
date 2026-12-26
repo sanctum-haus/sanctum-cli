@@ -30,7 +30,7 @@ import typer
 from rich.console import Console
 from rich.panel import Panel
 
-from sanctum_cli import __version__, config, hive_pulse
+from sanctum_cli import __version__, config, hive_pulse, web
 from sanctum_cli.commands import bug_report as bug_report_cmd
 from sanctum_cli.commands import dragon as dragon_cmd
 from sanctum_cli.commands import haus_cmd
@@ -44,9 +44,10 @@ DEFAULT_UI_PORT = 1119
 
 
 def _fetch_castellan_status() -> dict[str, Any] | None:
+    url = "http://127.0.0.1:2189/status"
     try:
-        with httpx.Client(timeout=1.5) as client:
-            r = client.get("http://127.0.0.1:2189/status")
+        with httpx.Client(timeout=1.5, **web.way(url)) as client:
+            r = client.get(url)
             if r.status_code == 200:
                 data = r.json()
                 return data if isinstance(data, dict) else None

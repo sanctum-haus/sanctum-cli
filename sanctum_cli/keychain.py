@@ -13,6 +13,7 @@ prompt — callers can surface this to the user with a fix suggestion.
 from __future__ import annotations
 
 import ctypes
+import re
 import shutil
 import subprocess
 
@@ -20,6 +21,8 @@ from sanctum_cli.errors import LocalError
 
 SECURITY_BIN = "/usr/bin/security"
 TIMEOUT_S = 120  # macOS can ask a person if `security` may use an entry. That takes a password
+_HEX = re.compile(r"(?:[0-9a-fA-F]{2})+")
+_SHOWN_AS_HEX = re.compile(r"^password: 0x([0-9a-fA-F]+)", re.MULTILINE)
 
 
 class KeychainLockedError(LocalError):
@@ -96,19 +99,45 @@ def read(account: str, service: str) -> str:
     _ensure_security_bin()
     result = ask([SECURITY_BIN, "find-generic-password", "-a", account, "-s", service, "-w"])
 
-    if result.returncode == 0:
-        return result.stdout.rstrip("\n")
+    if result.returncode != 0:
+        raise _refusal(result, account, service)
+    return result.stdout.rstrip("\n")
+
+
+def _refusal(
+    result: subprocess.CompletedProcess[str], account: str, service: str
+) -> LocalError:
     if result.returncode == 44:  # SecKeychainItem not found
         msg = f"Keychain entry missing: account={account!r}, service={service!r}"
-        raise KeychainEntryMissingError(
+        return KeychainEntryMissingError(
             msg,
             fix=f'security add-generic-password -a "{account}" -s "{service}" -w',
         )
     if result.returncode == 36:  # errSecAuthFailed / locked
-        raise _locked_error()
+        return _locked_error()
     stderr = result.stderr.strip() or "unknown error"
     msg = f"security CLI failed (rc={result.returncode}): {stderr}"
-    raise LocalError(msg)
+    return LocalError(msg)
+
+
+def read_password(account: str, service: str) -> str:
+    """A password that a person typed. As :func:`read`, but an é or a € comes back as it is.
+
+    ``-w`` writes such a password as hex, and a password can also look like hex. Only ``-g`` tells
+    the 2 apart. :func:`read` stays without this: a backup that was made with the hex as its
+    passphrase opens only with the hex.
+    """
+    said = read(account, service)
+    if not _HEX.fullmatch(said):
+        return said
+    look = ask([SECURITY_BIN, "find-generic-password", "-a", account, "-s", service, "-g"])
+    if look.returncode != 0:  # the person said no this time, or the Keychain locked in between
+        raise _refusal(look, account, service)
+    shown = _SHOWN_AS_HEX.search(look.stderr)
+    try:
+        return bytes.fromhex(shown[1]).decode("utf-8") if shown else said
+    except ValueError:  # bytes that are no text
+        return said
 
 
 def _escape_security_interactive_arg(text: str) -> str:
@@ -128,7 +157,7 @@ def write(account: str, service: str, value: str, *, update: bool = True) -> Non
     shell metacharacters safely. Note that macOS ``security find-generic-password
     -w`` returns hex for non-ASCII/multiline items identically for ``-w`` and
     ``-X`` writes; callers expecting lossless ``read()`` round-trips should
-    store printable single-line ASCII secrets.
+    store printable single-line ASCII secrets, or use :func:`read_password`.
     """
     _ensure_security_bin()
     acct_tok = _escape_security_interactive_arg(account)

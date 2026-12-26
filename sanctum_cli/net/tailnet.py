@@ -68,13 +68,13 @@ class CredState:
     ``GET /api/v2/tailnet/-/acl`` probe: 200 valid, 401/403 rejected, 0 could not
     authenticate/reach, ``None`` not probed. ``source`` labels where the token came
     from (keychain oauth / keychain api-key / env / none). ``made`` is False when
-    nobody ever made a credential. ``locked`` holds the words for a locked Keychain,
-    which says nothing about the credential in it."""
+    nobody ever made a credential. ``why`` holds the words when nobody could look: a
+    locked Keychain, or no answer. They say nothing about the credential."""
 
     http_code: int | None
     source: str
     made: bool = True
-    locked: str = ""
+    why: str = ""
 
 
 @dataclass(frozen=True)
@@ -342,8 +342,8 @@ def _cred_row(cred: CredState | None) -> StatusRow:
             RowStatus.NOT_SET_UP,
             "only `sanctum tailnet apply` needs one. To make it, run: sanctum tailnet creds",
         )
-    if cred.locked:
-        return StatusRow("API credential", RowStatus.UNKNOWN, cred.locked)
+    if cred.why:
+        return StatusRow("API credential", RowStatus.UNKNOWN, cred.why)
     status, detail = classify_cred(cred.http_code)
     return StatusRow("API credential", status, f"{detail} [{cred.source}]")
 

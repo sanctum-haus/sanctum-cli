@@ -2,18 +2,27 @@
 
 from __future__ import annotations
 
+import contextlib
+import json
+import socket
+import threading
+import time
 from decimal import Decimal
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock, patch
 
 import httpx
 import pytest
-from anthropic import NotFoundError
+from anthropic import NotFoundError, Timeout
 
+from sanctum_cli import web
+from sanctum_cli.commands import onboard
 from sanctum_cli.config import ClaudeProvider as ClaudeProviderConfig
 from sanctum_cli.config import KeychainRef
-from sanctum_cli.providers.base import ChatOpts, Message, Usage
+from sanctum_cli.providers import base, claude
+from sanctum_cli.providers.base import ChatOpts, Message, Usage, is_key_problem, is_outage
 from sanctum_cli.providers.claude import (
     INPUT_USD_PER_M,
     OUTPUT_USD_PER_M,
@@ -34,6 +43,7 @@ def _cfg() -> ClaudeProviderConfig:
 
 
 def _make(client_mock: MagicMock) -> ClaudeProvider:
+    client_mock.with_options.return_value = client_mock
     with patch("anthropic.Anthropic", return_value=client_mock):
         return ClaudeProvider(_cfg(), api_key="sk-test")
 
@@ -103,6 +113,9 @@ def test_health_records_latency_on_success() -> None:
     snap = p.health()
     assert snap.ok is True
     client.models.retrieve.assert_called_once_with("claude-opus-4-7")  # the one that chat uses
+    client.with_options.assert_called_once_with(
+        timeout=Timeout(10.0, connect=5.0), max_retries=0
+    )
     assert snap.latency_ms is not None
     assert snap.latency_ms >= 0
 
@@ -298,3 +311,239 @@ def test_direct_mode_requires_api_key() -> None:
 
     with pytest.raises(ValueError, match="requires an API key"):
         ClaudeProvider(cfg, api_key=None)
+
+
+def _start_claude_stub(
+    responses: list[tuple[int, dict[str, object], dict[str, str]]],
+    *,
+    delay_s: float = 0.0,
+    delay_event: threading.Event | None = None,
+) -> tuple[ThreadingHTTPServer, str, list[str]]:
+    """Local stand-in that replies with queued HTTP statuses and optional headers."""
+    seen: list[str] = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            idx = len(seen)
+            seen.append(self.path)
+            if delay_event is not None:
+                delay_event.wait(timeout=5.0)
+                return
+            if delay_s > 0:
+                time.sleep(delay_s)
+            code, body, extra_headers = responses[min(idx, len(responses) - 1)]
+            raw = json.dumps(body).encode("utf-8")
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(raw)))
+            for k, v in extra_headers.items():
+                self.send_header(k, v)
+            self.end_headers()
+            self.wfile.write(raw)
+
+        def log_message(self, *_args: object) -> None:
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server, f"http://127.0.0.1:{server.server_address[1]}", seen
+
+
+_MODEL_OK: dict[str, object] = {
+    "id": "claude-opus-4-7",
+    "type": "model",
+    "display_name": "Claude",
+    "created_at": "2026-01-01T00:00:00Z",
+}
+_OVERLOADED: dict[str, object] = {
+    "type": "error",
+    "error": {"type": "overloaded_error", "message": "Overloaded"},
+}
+
+
+@pytest.mark.parametrize("status", [429, 503, 529])
+def test_health_retries_once_after_busy_answer_ignoring_retry_after(
+    status: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One busy status retries after 1s and ignores long retry-after headers."""
+    sleeps: list[float] = []
+    monkeypatch.setattr(claude.time, "sleep", sleeps.append)
+    server, url, seen = _start_claude_stub(
+        [(status, _OVERLOADED, {"Retry-After": "60"}), (200, _MODEL_OK, {})]
+    )
+    cfg = ClaudeProviderConfig(via="direct", endpoint=url, model="claude-opus-4-7")
+    p = ClaudeProvider(cfg, api_key="sk-test-0123456789")
+    try:
+        t0 = time.monotonic()
+        snap = p.health()
+        assert snap.ok is True, snap.detail
+        assert len(seen) == 2
+        assert sleeps == [1.0]
+        assert time.monotonic() - t0 < 2.0
+    finally:
+        p.close()
+        server.shutdown()
+        server.server_close()
+
+
+def test_health_reports_claude_busy_after_two_busy_answers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Two busy answers say Claude is busy without blaming the key or connection."""
+    sleeps: list[float] = []
+    monkeypatch.setattr(claude.time, "sleep", sleeps.append)
+    server, url, seen = _start_claude_stub([(529, _OVERLOADED, {"Retry-After": "60"})])
+    cfg = ClaudeProviderConfig(via="direct", endpoint=url, model="claude-opus-4-7")
+    p = ClaudeProvider(cfg, api_key="sk-test-0123456789")
+    try:
+        snap = p.health()
+        assert snap.ok is False
+        assert len(seen) == 2
+        assert sleeps == [1.0]
+        assert snap.detail is not None
+        low = snap.detail.lower()
+        assert "claude" in low and "busy" in low and "529" in snap.detail
+        assert "key" not in low and "connect" not in low
+        assert is_key_problem(snap.detail) is False
+        shown = onboard._why_not(
+            "claude",
+            snap.detail,
+            {"via": "direct", "endpoint": "https://api.anthropic.com"},
+            "sk-test-0123456789",
+        )
+        assert "Claude is busy at the moment" in shown
+        assert "key" not in shown.lower()
+        assert "no good answer" not in shown.lower()
+    finally:
+        p.close()
+        server.shutdown()
+        server.server_close()
+
+
+def test_health_allows_slow_answer_and_does_not_retry_auth_or_silence(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Connect limit is 5s, answer limit is 10s; auth errors and silence do not retry."""
+    assert base.CONNECT_TIMEOUT_S == 5.0
+    assert claude.HEALTH_TIMEOUT_S == 10.0
+
+    # Answer slower than the connect limit succeeds inside the answer limit.
+    monkeypatch.setattr(base, "CONNECT_TIMEOUT_S", 0.2)
+    monkeypatch.setattr(claude, "HEALTH_TIMEOUT_S", 1.0)
+    slow_srv, slow_url, slow_seen = _start_claude_stub([(200, _MODEL_OK, {})], delay_s=0.35)
+    p_slow = ClaudeProvider(
+        ClaudeProviderConfig(via="direct", endpoint=slow_url, model="claude-opus-4-7"),
+        api_key="sk-test-0123456789",
+    )
+    try:
+        snap = p_slow.health()
+        assert snap.ok is True, snap.detail
+        assert len(slow_seen) == 1
+    finally:
+        p_slow.close()
+        slow_srv.shutdown()
+        slow_srv.server_close()
+
+    # Refused keys (401, 403) and a silent server ask once and never sleep.
+    sleeps: list[float] = []
+    monkeypatch.setattr(claude.time, "sleep", sleeps.append)
+    auth_bodies = {
+        401: {"type": "error", "error": {"type": "authentication_error", "message": "bad key"}},
+        403: {"type": "error", "error": {"type": "permission_error", "message": "forbidden"}},
+    }
+    for code, body in auth_bodies.items():
+        srv, url, seen = _start_claude_stub([(code, body, {})])
+        p_auth = ClaudeProvider(
+            ClaudeProviderConfig(via="direct", endpoint=url, model="claude-opus-4-7"),
+            api_key="sk-test-0123456789",
+        )
+        try:
+            snap = p_auth.health()
+            assert snap.ok is False
+            assert len(seen) == 1
+            assert sleeps == []
+            assert snap.detail is not None
+            assert "busy" not in snap.detail.lower()
+            if code == 401:
+                assert is_key_problem(snap.detail) is True
+        finally:
+            p_auth.close()
+            srv.shutdown()
+            srv.server_close()
+
+    monkeypatch.setattr(claude, "HEALTH_TIMEOUT_S", 0.3)
+    stop = threading.Event()
+    silent_srv, silent_url, silent_seen = _start_claude_stub(
+        [(200, _MODEL_OK, {})], delay_event=stop
+    )
+    p_silent = ClaudeProvider(
+        ClaudeProviderConfig(via="direct", endpoint=silent_url, model="claude-opus-4-7"),
+        api_key="sk-test-0123456789",
+    )
+    try:
+        snap = p_silent.health()
+        assert snap.ok is False
+        assert len(silent_seen) == 1
+        assert sleeps == []
+    finally:
+        stop.set()
+        p_silent.close()
+        silent_srv.shutdown()
+        silent_srv.server_close()
+
+
+def test_chat_through_dead_tunnel_reports_no_connection_without_wrong_timeout(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A dead SOCKS tunnel fails on connect and never reports the 300s answer limit."""
+    listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    listener.bind(("127.0.0.1", 0))
+    listener.listen(5)
+    port = int(listener.getsockname()[1])
+    accepted: list[socket.socket] = []
+
+    def accept_loop() -> None:
+        while True:
+            try:
+                conn, _ = listener.accept()
+            except OSError:
+                break
+            accepted.append(conn)
+
+    thread = threading.Thread(target=accept_loop, daemon=True)
+    thread.start()
+    opened: list[Any] = []
+    real_init = web._Line.__init__
+
+    def track_line(self: Any, stream: Any, limit: float | None, answers: int) -> None:
+        opened.append(stream)
+        real_init(self, stream, limit, answers)
+
+    monkeypatch.setattr(web._Line, "__init__", track_line)
+    monkeypatch.setenv("ALL_PROXY", f"socks5h://127.0.0.1:{port}")
+    monkeypatch.setattr(base, "CONNECT_TIMEOUT_S", 0.2)
+    cfg = ClaudeProviderConfig(
+        via="direct",
+        endpoint="http://claude.example",
+        model="claude-opus-4-7",
+        timeout_s=300,
+        max_retries=0,
+    )
+    p = ClaudeProvider(cfg, api_key="sk-test-0123456789")
+    try:
+        with pytest.raises(ConnectionError) as ei:
+            list(p.chat([Message(role="user", content="hi")], ChatOpts(stream=True)))
+        text = str(ei.value).lower()
+        assert "could not connect" in text
+        assert "300" not in text
+        assert "timed out after" not in text
+        assert is_outage(ei.value) is True
+    finally:
+        p.close()
+        for stream in opened:
+            with contextlib.suppress(Exception):
+                stream.close()
+        listener.close()
+        thread.join(timeout=1.0)
+        for conn in accepted:
+            conn.close()

@@ -42,7 +42,7 @@ from typing import TYPE_CHECKING, Any, TypeVar
 
 import httpx
 
-from sanctum_cli import keychain
+from sanctum_cli import keychain, web
 from sanctum_cli.devices import registry
 from sanctum_cli.devices.base import (
     Capability,
@@ -353,7 +353,10 @@ _SAH_PROBE_BODY = '{"request":{"id":0,"session-id":0,"method":"getValue","parame
 def _default_sah_post(url: str, data: str) -> str:
     """POST an unauthenticated SAH JSON-req; return the body (or "" on any error)."""
     try:
-        resp = httpx.post(url, content=data, timeout=_FINGERPRINT_TIMEOUT_S)
+        # The router of this network: a proxy would ask the one in its own network.
+        resp = httpx.post(
+            url, content=data, timeout=_FINGERPRINT_TIMEOUT_S, **web.way(url, direct=True)
+        )
     except (httpx.HTTPError, OSError):
         return ""
     return resp.text
@@ -440,7 +443,7 @@ class SagemcomHubProvider:
         # the default behavior is unchanged).
         account = creds.username or KEYCHAIN_ACCOUNT
         service = creds.keychain_service or KEYCHAIN_SERVICE
-        password = creds.secret or keychain.read(account=account, service=service)
+        password = creds.secret or keychain.read_password(account=account, service=service)
         authed = Creds(
             host=creds.host,
             username=creds.username,

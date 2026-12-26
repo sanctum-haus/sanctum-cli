@@ -41,7 +41,7 @@ from rich.console import Console
 from rich.panel import Panel
 from rich.text import Text
 
-from sanctum_cli import brain, config, control_plane, proxyd, upkeep
+from sanctum_cli import brain, config, control_plane, proxyd, upkeep, web
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -169,7 +169,7 @@ def _tcp_reachable(host: str, port: int, timeout_s: float = 2.0) -> bool:
 
 def _http_ok(url: str, timeout_s: float = 3.0) -> tuple[bool, int]:
     try:
-        with urllib.request.urlopen(url, timeout=timeout_s) as resp:
+        with web.urlopen(url, timeout=timeout_s) as resp:
             return resp.status == 200, resp.status
     except (urllib.error.URLError, urllib.error.HTTPError, OSError):
         return False, 0
@@ -384,7 +384,7 @@ def probe_proxyd() -> ProbeResult:
     # Get the actual HTTP status to display, but accept anything 100-599 as up.
     try:
         req = urllib.request.Request(f"{url}/health")
-        urllib.request.urlopen(req, timeout=2.5, context=ssl_ctx)
+        web.urlopen(req, timeout=2.5, context=ssl_ctx).close()
         return ProbeResult(True, "HTTP 200 (open route)")
     except urllib.error.HTTPError as e:
         # 503 for example, after errors of a seat. The service is up (TLS handshake already passed).

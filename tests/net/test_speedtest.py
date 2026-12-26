@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import pytest
+
 from sanctum_cli.net import speedtest
 
 # ─── mbps_to_gbps ────────────────────────────────────────────────────
@@ -122,6 +124,18 @@ def test_classify_pppoe_rule_absent_when_not_indicated() -> None:
     assert "pppoe" not in text
 
 
+def test_classify_without_an_answer_says_no_number() -> None:
+    """Nothing is no floor."""
+    verdict, advice = speedtest.classify_throughput(
+        multi_gbps=None,
+        single_gbps=None,
+        ceiling_gbps=10.0,
+        on_wifi=False,
+        test_inconclusive=True,
+    )
+    assert "no number" in verdict and "floor" not in _advice_text(advice)
+
+
 def test_classify_inconclusive_says_floor_not_truth() -> None:
     verdict, advice = speedtest.classify_throughput(
         multi_gbps=0.4,
@@ -133,3 +147,38 @@ def test_classify_inconclusive_says_floor_not_truth() -> None:
     text = (verdict + " " + _advice_text(advice)).lower()
     assert "floor" in text
     assert "endpoint" in text
+
+
+@pytest.mark.parametrize("status", [429, 403])
+def test_classify_rate_limited_status_names_limit_and_ookla(status: int) -> None:
+    """HTTP 429 and 403 are server rate limits, not a missing answer."""
+    verdict, advice = speedtest.classify_throughput(
+        multi_gbps=None,
+        single_gbps=None,
+        ceiling_gbps=10.0,
+        on_wifi=False,
+        test_inconclusive=True,
+        http_status=status,
+    )
+    advice_text = _advice_text(advice)
+    assert str(status) in verdict
+    assert "limits" in verdict.lower()
+    assert "did not answer" not in verdict.lower()
+    assert "check your internet connection" not in advice_text
+    assert "ookla `speedtest` cli" in advice_text
+
+
+def test_classify_other_http_status_names_status_and_not_no_answer() -> None:
+    """Any HTTP status is an answer from the server and names that status."""
+    verdict, advice = speedtest.classify_throughput(
+        multi_gbps=None,
+        single_gbps=None,
+        ceiling_gbps=10.0,
+        on_wifi=False,
+        test_inconclusive=True,
+        http_status=503,
+    )
+    advice_text = _advice_text(advice)
+    assert "503" in verdict
+    assert "did not answer" not in verdict.lower()
+    assert "check your internet connection" not in advice_text

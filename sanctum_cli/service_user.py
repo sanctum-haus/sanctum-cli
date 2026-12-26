@@ -25,7 +25,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
-from sanctum_cli import config
+from sanctum_cli import config, web
 from sanctum_cli.errors import ConfigError, SanctumError
 
 WAVE1_LABELS: tuple[str, ...] = (
@@ -174,9 +174,10 @@ def _http_status(url: str, timeout: float = 3.0, tls: bool = False) -> int:
         ctx = ssl._create_unverified_context()
     try:
         req = urllib.request.Request(url)
-        with urllib.request.urlopen(req, timeout=timeout, context=ctx) as resp:
+        with web.urlopen(req, timeout=timeout, context=ctx) as resp:
             return int(resp.status)
     except urllib.error.HTTPError as e:
+        e.close()
         return int(e.code)
     except (urllib.error.URLError, OSError, TimeoutError):
         return 0
@@ -315,6 +316,12 @@ def _package_asset(name: str) -> str:
         return here.read_text(encoding="utf-8")
 
 
+def _job_file(name: str, home: Path) -> str:
+    """The file of a job, for the person with this home folder."""
+    text = _package_asset(name).replace("@OPERATOR_HOME@", str(home))
+    return text.replace("@NEVER_THROUGH_A_PROXY@", web.NEVER_THROUGH_A_PROXY)
+
+
 def materialize_assets(op_home: Path | None = None) -> Path:
     """Write packaged plists into ``~/.sanctum/launchdaemons`` (expanded).
 
@@ -337,8 +344,7 @@ def materialize_assets(op_home: Path | None = None) -> Path:
         "haus.sanctum.force-flow.plist",
         "haus.sanctum.memory-vault.plist",
     ):
-        text = _package_asset(name).replace("@OPERATOR_HOME@", str(home))
-        (dest / name).write_text(text, encoding="utf-8")
+        (dest / name).write_text(_job_file(name, home), encoding="utf-8")
     return dest
 
 
@@ -613,13 +619,12 @@ def _install_plists(op_home: Path) -> None:
         "haus.sanctum.memory-vault.plist",
     ):
         label = name.removesuffix(".plist")
-        text = _package_asset(name).replace("@OPERATOR_HOME@", str(op_home))
         target = dest / name
         # backup once
         pre = dest / f"{name}.pre-wave1"
         if target.is_file() and not pre.is_file():
             pre.write_bytes(target.read_bytes())
-        target.write_text(text, encoding="utf-8")
+        target.write_text(_job_file(name, op_home), encoding="utf-8")
         target.chmod(0o644)
         _run(["chown", "root:wheel", str(target)], check=False)
 
@@ -688,10 +693,10 @@ def missing_programs() -> list[str]:
     ``sanctum haus install`` starts the same services in another way, and its download has none of
     these programs. There this install would stop 3 services that work, for 3 that cannot start.
     """
-    home = str(operator_home())
+    home = operator_home()
     programs = []
     for label in WAVE1_LABELS:
-        text = _package_asset(f"{label}.plist").replace("@OPERATOR_HOME@", home)
+        text = _job_file(f"{label}.plist", home)
         programs.append(Path(plistlib.loads(text.encode("utf-8"))["ProgramArguments"][0]))
     return [program.name for program in programs if not program.is_file()]
 

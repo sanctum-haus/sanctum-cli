@@ -19,8 +19,10 @@ from typing import TYPE_CHECKING, Any, cast
 
 import httpx
 
+from sanctum_cli import web
 from sanctum_cli.providers.base import (
     ENDED_EARLY,
+    HEALTH_TIMEOUT_S,
     Capability,
     ChatOpts,
     HealthSnapshot,
@@ -29,6 +31,7 @@ from sanctum_cli.providers.base import (
     Usage,
     connect_timeout,
     lines_of,
+    no_connection,
     without_the_key,
 )
 
@@ -46,7 +49,8 @@ DEFAULT_DIRECT_ENDPOINT = "https://generativelanguage.googleapis.com"
 DIRECT_MODELS = ("gemini-3.8-flash", "gemini-2.5-pro")
 DEFAULT_PROXY_URL = "http://127.0.0.1:6543"
 DEFAULT_PROXY_MODEL = "gemini-best-pro"
-HEALTH_TIMEOUT_S = 5.0
+# Google refuses X-Server-Timeout below 10 seconds with HTTP 400.
+MIN_SERVER_TIMEOUT_S = 10.0
 # https://ai.google.dev/api/generate-content#FinishReason
 _REFUSED = frozenset({"SAFETY", "RECITATION", "BLOCKLIST", "PROHIBITED_CONTENT", "SPII"})
 
@@ -72,6 +76,7 @@ class GeminiProvider(Provider):
     def __init__(self, cfg: GeminiProviderConfig, api_key: str | None = None) -> None:
         self._cfg = cfg
         self._api_key = api_key
+        self._attempt_started: float | None = None
         if cfg.via == "direct":
             if not api_key:
                 msg = "via=direct requires an API key from Keychain"
@@ -80,6 +85,7 @@ class GeminiProvider(Provider):
             from google.genai import types as genai_types
 
             address, version = self._address(cfg)
+            way = web.route(address)
             self._client: Any = genai.Client(
                 vertexai=False,  # else GOOGLE_GENAI_USE_VERTEXAI in the shell changes the address
                 api_key=api_key,
@@ -87,22 +93,38 @@ class GeminiProvider(Provider):
                     base_url=address,
                     api_version=version,
                     timeout=int(cfg.timeout_s * 1000),
-                    client_args={"event_hooks": {"request": [self._connect_soon]}},
+                    client_args={"event_hooks": {"request": [self._connect_soon]}, **way},
+                    async_client_args=way,  # the SDK makes this client too, and asks nothing with it
                 ),
             )
             self._http: httpx.Client | None = None
         else:
             self._client = None
+            address = self._resolve_proxy_url(cfg)
             self._http = httpx.Client(
-                base_url=self._resolve_proxy_url(cfg),
+                base_url=address,
                 timeout=httpx.Timeout(
                     float(cfg.timeout_s), connect=connect_timeout(cfg.timeout_s)
                 ),
+                event_hooks={"request": [self._note_attempt]},
+                **web.way(address),
             )
 
+    def _note_attempt(self, _request: Any) -> None:
+        """Record when an HTTP attempt starts so connect timeouts stay distinct from read limits."""
+        self._attempt_started = time.monotonic()
+
     def _connect_soon(self, request: Any) -> None:
-        """The SDK knows only 1 time limit for the whole request. This is the one to connect."""
-        request.extensions["timeout"]["connect"] = connect_timeout(self._cfg.timeout_s)
+        """Set the short connect limit and keep Google's 10s minimum server deadline."""
+        self._attempt_started = time.monotonic()
+        timeout = request.extensions.get("timeout")
+        if isinstance(timeout, dict):
+            timeout["connect"] = connect_timeout(self._cfg.timeout_s)
+        raw = request.headers.get("X-Server-Timeout")
+        if isinstance(raw, str):
+            with contextlib.suppress(ValueError):
+                if float(raw) < MIN_SERVER_TIMEOUT_S:
+                    request.headers["X-Server-Timeout"] = str(int(MIN_SERVER_TIMEOUT_S))
 
     @staticmethod
     def _address(cfg: GeminiProviderConfig) -> tuple[str, str | None]:
@@ -191,20 +213,33 @@ class GeminiProvider(Provider):
         contents = self._to_contents(chat_msgs)
         config = self._build_config(system, opts)
         self.stop_reason = None
+        self._attempt_started = None
+        started = time.monotonic()
+        got_chunk = False
+        try:
+            if opts.stream:
+                for chunk in self._client.models.generate_content_stream(
+                    model=self._cfg.model, contents=contents, config=cast("Any", config or None)
+                ):
+                    self.stop_reason = _why_it_ended(chunk) or self.stop_reason
+                    text = getattr(chunk, "text", None)
+                    if text:
+                        got_chunk = True
+                        yield text
+                return
 
-        if opts.stream:
-            for chunk in self._client.models.generate_content_stream(
+            response = self._client.models.generate_content(
                 model=self._cfg.model, contents=contents, config=cast("Any", config or None)
+            )
+        except Exception as exc:
+            elapsed = time.monotonic() - (self._attempt_started or started)
+            if not got_chunk and (
+                err := no_connection(
+                    exc, "Gemini", elapsed=elapsed, timeout_s=float(self._cfg.timeout_s)
+                )
             ):
-                self.stop_reason = _why_it_ended(chunk) or self.stop_reason
-                text = getattr(chunk, "text", None)
-                if text:
-                    yield text
-            return
-
-        response = self._client.models.generate_content(
-            model=self._cfg.model, contents=contents, config=cast("Any", config or None)
-        )
+                raise err from exc
+            raise
         self.stop_reason = _why_it_ended(response)
         text = getattr(response, "text", None)
         if text:
@@ -234,51 +269,64 @@ class GeminiProvider(Provider):
         if opts.temperature is not None:
             body["temperature"] = opts.temperature
         self.stop_reason = None
+        self._attempt_started = None
+        started = time.monotonic()
+        got_chunk = False
+        try:
+            if not opts.stream:
+                response = self._http.post("/v1/chat/completions", json=body)
+                response.raise_for_status()
+                yield from self._extract_completion_text(response.json())
+                return
 
-        if not opts.stream:
-            response = self._http.post("/v1/chat/completions", json=body)
-            response.raise_for_status()
-            yield from self._extract_completion_text(response.json())
-            return
+            with self._http.stream("POST", "/v1/chat/completions", json=body) as response:
+                response.raise_for_status()
+                saw_sse = False
+                non_sse_lines: list[str] = []
+                for line in lines_of(response):
+                    stripped = line.strip()
+                    if not stripped or stripped.startswith(":"):
+                        continue
+                    if stripped.startswith("data:"):
+                        saw_sse = True
+                        payload = stripped[len("data:") :].strip()
+                        if payload == "[DONE]":
+                            break
+                        try:
+                            obj = json.loads(payload)
+                        except json.JSONDecodeError:
+                            continue
+                        choices = obj.get("choices") or []
+                        if not choices:
+                            continue
+                        first = choices[0]
+                        if ended := first.get("finish_reason"):
+                            self.stop_reason = ENDED_EARLY.get(ended)
+                        delta = first.get("delta") or {}
+                        text = delta.get("content")
+                        if text is None:
+                            text = (first.get("message") or {}).get("content")
+                        if text:
+                            got_chunk = True
+                            yield str(text)
+                    elif not saw_sse:
+                        non_sse_lines.append(line)
 
-        with self._http.stream("POST", "/v1/chat/completions", json=body) as response:
-            response.raise_for_status()
-            saw_sse = False
-            non_sse_lines: list[str] = []
-            for line in lines_of(response):
-                stripped = line.strip()
-                if not stripped or stripped.startswith(":"):
-                    continue
-                if stripped.startswith("data:"):
-                    saw_sse = True
-                    payload = stripped[len("data:") :].strip()
-                    if payload == "[DONE]":
-                        break
+                if not saw_sse and non_sse_lines:
                     try:
-                        obj = json.loads(payload)
+                        data = json.loads("\n".join(non_sse_lines))
                     except json.JSONDecodeError:
-                        continue
-                    choices = obj.get("choices") or []
-                    if not choices:
-                        continue
-                    first = choices[0]
-                    if ended := first.get("finish_reason"):
-                        self.stop_reason = ENDED_EARLY.get(ended)
-                    delta = first.get("delta") or {}
-                    text = delta.get("content")
-                    if text is None:
-                        text = (first.get("message") or {}).get("content")
-                    if text:
-                        yield str(text)
-                elif not saw_sse:
-                    non_sse_lines.append(line)
-
-            if not saw_sse and non_sse_lines:
-                try:
-                    data = json.loads("\n".join(non_sse_lines))
-                except json.JSONDecodeError:
-                    return
-                yield from self._extract_completion_text(data)
+                        return
+                    yield from self._extract_completion_text(data)
+        except Exception as exc:
+            elapsed = time.monotonic() - (self._attempt_started or started)
+            if not got_chunk and (
+                err := no_connection(
+                    exc, "Gemini", elapsed=elapsed, timeout_s=float(self._cfg.timeout_s)
+                )
+            ):
+                raise err from exc
+            raise
 
     # ─── health ────────────────────────────────────────────────────
 
@@ -289,9 +337,16 @@ class GeminiProvider(Provider):
 
     def _health_proxy(self) -> HealthSnapshot:
         assert self._http is not None
+        self._attempt_started = None
+        started = time.monotonic()
         try:
             t0 = time.perf_counter_ns()
-            r = self._http.get("/health", timeout=HEALTH_TIMEOUT_S)
+            r = self._http.get(
+                "/health",
+                timeout=httpx.Timeout(
+                    HEALTH_TIMEOUT_S, connect=connect_timeout(HEALTH_TIMEOUT_S)
+                ),
+            )
             latency_ms = int((time.perf_counter_ns() - t0) // 1_000_000)
             if r.status_code != 200:
                 err_msg = ""
@@ -332,8 +387,13 @@ class GeminiProvider(Provider):
                 detail=detail[:160],
             )
         except Exception as exc:
+            elapsed = time.monotonic() - (self._attempt_started or started)
+            err = no_connection(exc, "Gemini", elapsed=elapsed, timeout_s=HEALTH_TIMEOUT_S)
             return HealthSnapshot(
-                ok=False, latency_ms=None, quota_remaining=None, detail=str(exc)[:160]
+                ok=False,
+                latency_ms=None,
+                quota_remaining=None,
+                detail=str(err) if err else str(exc)[:160],
             )
 
     def _health_direct(self) -> HealthSnapshot:
@@ -342,19 +402,26 @@ class GeminiProvider(Provider):
         Google answers a question for the old name with the new model, so that one counts.
         """
         model = DIRECT_MODELS[0] if self._cfg.model in DIRECT_MODELS else self._cfg.model
+        self._attempt_started = None
+        started = time.monotonic()
         try:
             t0 = time.perf_counter_ns()
-            self._client.models.get(model=model)
+            # 10s satisfies Google's minimum X-Server-Timeout while bounding health checks.
+            limit = {"timeout": int(HEALTH_TIMEOUT_S * 1000)}
+            self._client.models.get(model=model, config={"http_options": limit})
             latency_ms = (time.perf_counter_ns() - t0) // 1_000_000
             return HealthSnapshot(
                 ok=True, latency_ms=int(latency_ms), quota_remaining=None, detail=None
             )
         except Exception as exc:
+            elapsed = time.monotonic() - (self._attempt_started or started)
+            err = no_connection(exc, "Gemini", elapsed=elapsed, timeout_s=HEALTH_TIMEOUT_S)
+            detail = str(err) if err else without_the_key(str(exc), self._api_key)[:160]
             return HealthSnapshot(
                 ok=False,
                 latency_ms=None,
                 quota_remaining=None,
-                detail=without_the_key(str(exc), self._api_key)[:160],
+                detail=detail,
             )
 
     # ─── cost ──────────────────────────────────────────────────────
@@ -375,6 +442,7 @@ class GeminiProvider(Provider):
 __all__ = [
     "DEFAULT_PROXY_MODEL",
     "DEFAULT_PROXY_URL",
+    "HEALTH_TIMEOUT_S",
     "INPUT_USD_PER_M",
     "OUTPUT_USD_PER_M",
     "GeminiProvider",

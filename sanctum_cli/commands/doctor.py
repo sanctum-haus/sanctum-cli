@@ -9,18 +9,15 @@ from __future__ import annotations
 
 import shutil
 import subprocess
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
-from typing import TYPE_CHECKING, Annotated, Literal
-
-if TYPE_CHECKING:
-    from collections.abc import Iterable
+from typing import Annotated, Literal
 
 import typer
 from rich.console import Console
 from rich.table import Table
 
-from sanctum_cli import brain, config, service_user, upkeep
+from sanctum_cli import brain, config, service_user, upkeep, web
 from sanctum_cli.backends import b2
 from sanctum_cli.errors import ConfigError, LocalError
 from sanctum_cli.keychain import KeychainLockedError
@@ -34,7 +31,6 @@ err = Console(stderr=True)
 
 LAUNCHCTL_TIMEOUT_S = 5
 RESTIC_PROBE_TIMEOUT_S = 10
-PROVIDER_PROBE_TIMEOUT_S = 8
 
 Status = Literal["OPERATIONAL", "REPORTING", "DEGRADED", "FAILED", "UNKNOWN"]
 
@@ -73,10 +69,8 @@ def _daemon_probes() -> dict[str, str]:
 
 
 def _http_ok(url: str) -> bool:
-    import urllib.request
-
     try:
-        with urllib.request.urlopen(url, timeout=HTTP_PROBE_TIMEOUT_S) as r:
+        with web.urlopen(url, timeout=HTTP_PROBE_TIMEOUT_S) as r:
             return 200 <= getattr(r, "status", 200) < 400
     except Exception:
         return False
@@ -106,20 +100,32 @@ class RepoRow:
 
 
 @dataclass(frozen=True, slots=True)
+class ServiceUserRow:
+    status: Status
+    detail: str
+
+
+@dataclass(frozen=True, slots=True)
 class Report:
     agents: list[AgentRow]
     providers: list[ProviderRow]
     repos: list[RepoRow]
+    service_user: ServiceUserRow | None = None  # None: the services run in the account of the user
 
     @property
-    def overall(self) -> Status:
-        rows: Iterable[Status] = (
+    def statuses(self) -> list[Status]:
+        own = [self.service_user.status] if self.service_user else []
+        return [
+            *own,
             *(a.status for a in self.agents),
             *(p.status for p in self.providers),
             *(r.status for r in self.repos),
-        )
+        ]
+
+    @property
+    def overall(self) -> Status:
         worst: Status = "OPERATIONAL"
-        for s in rows:
+        for s in self.statuses:
             worst = _worse(worst, s)
         return worst
 
@@ -273,7 +279,7 @@ def _probe_providers(cfg: config.Config) -> list[ProviderRow]:
     names = ("claude", "gemini", "mlx_local")
     rows: list[ProviderRow] = []
     with ThreadPoolExecutor(max_workers=len(names)) as pool:
-        futures = {}
+        futures = []
         for n in names:
             try:
                 p = make_provider(n, cfg.cli.providers)
@@ -288,9 +294,8 @@ def _probe_providers(cfg: config.Config) -> list[ProviderRow]:
                     )
                 )
                 continue
-            futures[pool.submit(_provider, n, p)] = n
-        for f in as_completed(futures, timeout=PROVIDER_PROBE_TIMEOUT_S * len(names)):
-            rows.append(f.result())
+            futures.append(pool.submit(_provider, n, p))
+        rows += [f.result() for f in futures]  # each health check has its own limit
     rows.sort(key=lambda r: r.name)
     return rows
 
@@ -394,12 +399,7 @@ def render_brief(report: Report) -> str:
         "FAILED": 0,
         "UNKNOWN": 0,
     }
-    rows: Iterable[Status] = (
-        *(a.status for a in report.agents),
-        *(p.status for p in report.providers),
-        *(r.status for r in report.repos),
-    )
-    for s in rows:
+    for s in report.statuses:
         counts[s] += 1
     return (
         f"sanctum doctor: {report.overall.lower()} · "
@@ -509,11 +509,16 @@ def _abbrev(s: str, n: int) -> str:
 
 
 def collect(cfg: config.Config) -> Report:
-    return Report(agents=_agents(), providers=_providers(cfg), repos=_repos(cfg))
+    return Report(
+        agents=_agents(),
+        providers=_providers(cfg),
+        repos=_repos(cfg),
+        service_user=_service_user(),
+    )
 
 
-def _print_service_user_wave1() -> None:
-    """Haus-tier: show whether the background services run as UserName=sanctum.
+def _service_user() -> ServiceUserRow | None:
+    """Haus-tier: do the background services run as UserName=sanctum?
 
     The self-test decides. A normal install runs in the account of the user, and the separate
     user is an extra there: no fault when it is missing.
@@ -521,17 +526,19 @@ def _print_service_user_wave1() -> None:
     from sanctum_cli.commands import self_test
 
     if not haus_tier_present():
-        return
+        return None
     result = self_test.probe_service_user_wave1()
     if result.not_applicable:
+        return None
+    if result.passed:
+        return ServiceUserRow("OPERATIONAL", "proxyd/force-flow/memory-vault as sanctum")
+    return ServiceUserRow("FAILED", service_user.way_back() or "run: sanctum service-user install")
+
+
+def _print_service_user(row: ServiceUserRow | None) -> None:
+    if row is None:
         return
-    status: Status = "OPERATIONAL" if result.passed else "FAILED"
-    detail = (
-        "proxyd/force-flow/memory-vault as sanctum"
-        if result.passed
-        else service_user.way_back() or "run: sanctum service-user install"
-    )
-    line = f"[bold]Service principal[/]  {_color(status)}  {detail}"
+    line = f"[bold]Service principal[/]  {_color(row.status)}  {row.detail}"
     console.print(line, soft_wrap=True)  # the way back is a command for copy and paste
     console.print()
 
@@ -595,7 +602,7 @@ def doctor_command(
                             ).encode("utf-8"),
                             headers={"Content-Type": "application/json"},
                         )
-                        with urllib.request.urlopen(req, timeout=2):
+                        with web.urlopen(req, timeout=2):
                             pass
                     except Exception:
                         pass
@@ -610,13 +617,14 @@ def doctor_command(
             "agents": [_dataclass_dict(a) for a in report.agents],
             "providers": [_dataclass_dict(p) for p in report.providers],
             "repos": [_dataclass_dict(r) for r in report.repos],
+            "service_user": _dataclass_dict(report.service_user) if report.service_user else None,
             "doors": _collect_tcc_doors(),
         }
         print(_json.dumps(payload, indent=2))
         return
 
     # Human render only — must not pollute --json stdout (moved below the guard).
-    _print_service_user_wave1()
+    _print_service_user(report.service_user)
 
     if not full and report.overall == "OPERATIONAL":
         print(render_brief(report))

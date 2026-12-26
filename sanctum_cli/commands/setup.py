@@ -44,7 +44,7 @@ from rich.console import Console
 
 from sanctum_cli import config, keychain
 from sanctum_cli.commands.setup_page import render_page
-from sanctum_cli.errors import ConfigError, SanctumError
+from sanctum_cli.errors import ConfigError, NetworkError, SanctumError
 
 console = Console()
 
@@ -685,16 +685,16 @@ def _act_creds(client_id: str, client_secret: str) -> dict[str, Any]:
     client_secret = client_secret.strip()
     if not client_id or not client_secret:
         return {"ok": False, "detail": "both the Client ID and secret are required"}
-    token = tn._mint_oauth_token(client_id, client_secret)
-    if token is None:
-        return {
-            "ok": False,
-            "detail": "couldn't mint a token — re-check the id/secret (a stray space is the usual culprit)",
-        }
-    acl_code, _ = tn._api_request(
-        "GET", f"tailnet/{tn._TAILNET}/acl", token, accept="application/hujson"
-    )
-    dev_code, _ = tn._api_request("GET", f"tailnet/{tn._TAILNET}/devices", token)
+    try:
+        token = tn._mint_oauth_token(client_id, client_secret)
+        if token is None:
+            return {
+                "ok": False,
+                "detail": "couldn't mint a token — re-check the id/secret (a stray space is the usual culprit)",
+            }
+        acl_code, dev_code = tn._ask_for_both(token)
+    except NetworkError as exc:
+        return {"ok": False, "detail": f"{exc.message}: {exc.fix}. Nothing was stored."}
     missing: list[str] = []
     if acl_code != 200:
         missing.append("ACL (write)")
@@ -1039,8 +1039,6 @@ def _try_router(kind: str, typed: str) -> dict[str, Any]:
     before = onboard.password_on_this_mac(service=service, account=account)
     if not typed and not before:
         return {"ok": False, "detail": "First, type the password."}
-    if problem := onboard.cannot_keep(typed):
-        return {"ok": False, "detail": problem}
     password = typed or before
     try:
         config.load_raw_if_present(config.instance_path())  # before a password goes anywhere

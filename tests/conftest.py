@@ -10,6 +10,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import urllib.request
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -190,25 +191,30 @@ def _tools_of_this_mac_are_off(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(subprocess, "Popen", GuardedPopen)
 
 
+def _number(host: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
+    try:
+        return ipaddress.ip_address(host)
+    except ValueError:
+        return None
+
+
 @pytest.fixture(autouse=True)
 def _services_of_this_mac_are_off(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A test connects only to a port that this process opened. Every other port is closed.
+    """A test talks only to a port that this process opened. Every other port is closed.
 
     The Mac that runs the tests can have the real services on the same well-known ports
     (4040, 1337, 4077, 8765 and more). A test that reached one would pass or fail by what
     happens to run there, and could send it a real message."""
     real_bind, real_connect = socket.socket.bind, socket.socket.connect
-    real_connect_ex = socket.socket.connect_ex
+    real_connect_ex, real_sendto = socket.socket.connect_ex, socket.socket.sendto
+    real_getaddrinfo = socket.getaddrinfo
 
     def refusal(sock: socket.socket, address: Any) -> OSError | None:
         if sock.family not in (socket.AF_INET, socket.AF_INET6):
             return None
         host, port = str(address[0]), int(address[1])
-        try:
-            local = host in ("", "localhost") or ipaddress.ip_address(host).is_loopback
-        except ValueError:
-            local = False
-        if not local:
+        number = _number(host)
+        if not (host in ("", "localhost") or (number and number.is_loopback)):
             return OSError(errno.ENETUNREACH, f"tests have no network: {host}:{port}")
         if port in _own_ports:
             return None
@@ -229,9 +235,35 @@ def _services_of_this_mac_are_off(monkeypatch: pytest.MonkeyPatch) -> None:
         error = refusal(self, address)
         return real_connect_ex(self, address) if error is None else int(error.errno or 1)
 
+    def sendto(self: socket.socket, data: Any, *rest: Any) -> int:
+        """The search for devices sends its question to the whole network."""
+        error = refusal(self, rest[-1])
+        if error is not None:
+            raise error
+        return real_sendto(self, data, *rest)
+
+    def getaddrinfo(host: Any, *rest: Any, **kwargs: Any) -> Any:
+        """macOS looks for a name such as homeassistant.local for 5 seconds, in the whole network."""
+        name = os.fsdecode(host or "")
+        if name in ("", "localhost") or _number(name):
+            return real_getaddrinfo(host, *rest, **kwargs)
+        raise socket.gaierror(socket.EAI_NONAME, f"tests have no network: {name}")
+
     monkeypatch.setattr(socket.socket, "bind", bind)
     monkeypatch.setattr(socket.socket, "connect", connect)
     monkeypatch.setattr(socket.socket, "connect_ex", connect_ex)
+    monkeypatch.setattr(socket.socket, "sendto", sendto)
+    monkeypatch.setattr(socket, "getaddrinfo", getaddrinfo)
+
+
+@pytest.fixture(autouse=True)
+def _the_proxy_of_this_mac_is_off(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The shell or the settings of the Mac that runs the tests can name a proxy. A test that needs
+    one brings its own."""
+    for name in list(os.environ):
+        if name.lower().endswith("_proxy"):
+            monkeypatch.delenv(name)
+    monkeypatch.setattr(urllib.request, "getproxies_macosx_sysconf", dict, raising=False)
 
 
 @pytest.fixture(autouse=True)

@@ -43,6 +43,7 @@ from sanctum_cli import (
     release_feed,
     release_trust,
     upkeep,
+    web,
 )
 from sanctum_cli.errors import not_plain_text, plain_text
 from sanctum_cli.mesh.metrics import detect_ram_gb
@@ -242,7 +243,12 @@ def _download_and_verify_bundle(
         tmp_dir = Path(td)
         zip_path = tmp_dir / "sanctum-dragon-guest.zip"
         with (
-            httpx.Client(timeout=300.0, follow_redirects=True, transport=transport) as client,
+            httpx.Client(
+                timeout=httpx.Timeout(300.0, connect=10.0),
+                follow_redirects=True,
+                transport=transport,
+                **web.way(url),
+            ) as client,
             client.stream("GET", url) as resp,
         ):
             if transport is None and not _is_allowed_release_url(
@@ -318,9 +324,10 @@ def _ensure_venv(target_dir: Path) -> Path:
 
 
 def _dragon_health(port: int = DEFAULT_DRAGON_PORT) -> dict[str, Any] | None:
+    url = f"http://127.0.0.1:{port}/health"
     try:
-        with httpx.Client(timeout=1.5) as client:
-            r = client.get(f"http://127.0.0.1:{port}/health")
+        with httpx.Client(timeout=1.5, **web.way(url)) as client:
+            r = client.get(url)
             if r.status_code == 200:
                 data = r.json()
                 return data if isinstance(data, dict) else {"status": "ok"}

@@ -37,6 +37,7 @@ from urllib.parse import urlparse
 
 import httpx
 
+from sanctum_cli import web
 from sanctum_cli.hive.tb5_cluster import (
     DEFAULT_CLUSTER_PORT,
     DEFAULT_TB5_PEER_HOST,
@@ -661,7 +662,7 @@ def probe_cluster_endpoint(endpoint: str) -> bool:
     url = f"{base}/models"
     for attempt in range(2):
         try:
-            resp = httpx.get(url, timeout=5.0, follow_redirects=False)
+            resp = httpx.get(url, timeout=5.0, follow_redirects=False, **web.way(url))
             if resp.status_code == 200:
                 body = resp.json()
                 data = body.get("data") if isinstance(body, dict) else None

@@ -745,7 +745,9 @@ def test_a_password_goes_into_the_keychain_only_after_the_router_took_it(
     assert passwords == {"orbi-admin": "good"}
 
 
-@pytest.mark.parametrize("password", ["plain", 'a "q" \\ b', "it's 100%", "a&b", "a<b", "{x}"])
+@pytest.mark.parametrize(
+    "password", ["plain", 'a "q" \\ b', "it's 100%", "a&b", "a<b", "{x}", "café", "pass€"]
+)
 @pytest.mark.parametrize("kind", ["orbi", "hub"])
 def test_the_real_providers_try_what_the_user_typed(
     full_instance_yaml: Path,
@@ -795,30 +797,6 @@ def test_the_real_providers_try_what_the_user_typed(
     said = setup.do_action("network", "pair", {"kind": kind, "password": password})
     assert said["ok"], said
     assert list(passwords.values()) == [password]
-
-
-@pytest.mark.parametrize("by_scan", [False, True, None])
-@pytest.mark.parametrize("typed", ["café", "pass€"])
-def test_a_password_with_an_accent_is_not_tried(
-    full_instance_yaml: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
-    passwords: dict[str, str],
-    by_scan: bool | None,
-    typed: str,
-) -> None:
-    """macOS gives such a password back as hex, so every later command sent the router a wrong one."""
-    monkeypatch.setenv("SANCTUM_INSTANCE_FILE", str(full_instance_yaml))
-    router = _Router(passwords, is_on=True)
-    monkeypatch.setattr(router, "connect", lambda _creds: pytest.fail("a try"))
-    if by_scan is None:  # the setup page
-        monkeypatch.setattr(onboard, "_detect_kind", lambda _kind, _net: router)
-        said = setup.do_action("network", "pair", {"kind": "orbi", "password": typed})["detail"]
-    else:
-        assert not _pair_1_router(monkeypatch, router, typed=typed, by_scan=by_scan)
-        said = " ".join(capsys.readouterr().out.split())
-    assert "Sanctum cannot keep a password with a letter such as é or €. Give the device another" in said
-    assert passwords == {}
 
 
 @pytest.mark.parametrize("by_scan", [False, True, None])

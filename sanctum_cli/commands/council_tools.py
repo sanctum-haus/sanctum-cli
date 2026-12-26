@@ -344,6 +344,9 @@ def _run_sanctum_doctor(params: dict[str, object]) -> str:  # noqa: ARG001
         for r in report.repos:
             detail = f"  {r.detail}" if r.detail else ""
             lines.append(f"{r.repo}  status={r.status}{detail}")
+    if report.service_user:
+        lines.append("=== service user ===")
+        lines.append(f"status={report.service_user.status}  {report.service_user.detail}")
     lines.append(doctor.render_brief(report))
     return "\n".join(lines)
 

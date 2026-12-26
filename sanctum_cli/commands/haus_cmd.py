@@ -24,6 +24,8 @@ import secrets
 import shutil
 import socket
 import ssl
+import stat
+import struct
 import subprocess
 import tarfile
 import tempfile
@@ -31,6 +33,7 @@ import time
 import urllib.parse
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Any
+from xml.parsers.expat import ExpatError
 
 import httpx
 import typer
@@ -60,6 +63,7 @@ from sanctum_cli import (
     release_feed,
     release_trust,
     upkeep,
+    web,
 )
 from sanctum_cli.commands import agent
 from sanctum_cli.commands import dragon as dragon_cmd
@@ -143,6 +147,16 @@ CORE_LAUNCHAGENTS: tuple[tuple[str, str], ...] = (
 # again. It could also freeze or kill a virtual machine of the user.
 RETIRED_LAUNCHAGENTS = ("haus.sanctum.pressure-valve",)
 RETIRED_PROGRAMS = ("sanctum-pressure-valve",)
+
+# Presidio and the brains call nobody. The CLI jobs read the proxy of macOS itself, and r2d2 is the
+# heartbeat itself.
+WITHOUT_PROXY_EXCEPTIONS = (
+    "haus.sanctum.presidio",
+    "haus.sanctum.mlx",
+    "haus.sanctum.mlx-coder",
+    "haus.sanctum.endocrine-gland",
+    "haus.sanctum.r2d2",
+)
 
 
 def sanctum_root() -> Path:
@@ -356,7 +370,12 @@ def download_and_install_rust_suite(
     with tempfile.TemporaryDirectory(prefix="sanctum-rust-") as td:
         tar_path = Path(td) / "sanctum-rust-suite-arm64.tar.gz"
         with (
-            httpx.Client(timeout=600.0, follow_redirects=True, transport=transport) as client,
+            httpx.Client(
+                timeout=httpx.Timeout(600.0, connect=10.0),
+                follow_redirects=True,
+                transport=transport,
+                **web.way(url),
+            ) as client,
             client.stream("GET", url) as resp,
         ):
             if transport is None and not _is_allowed_release_url(
@@ -700,6 +719,7 @@ def _start_lost_services() -> list[str]:
 
 def _care_for_services() -> str:
     """The daily upkeep of the services. Returns the problem that is left, or ""."""
+    let_services_ask_directly()
     _start_lost_services()
     return services_problem()
 
@@ -976,11 +996,15 @@ def _download_pinned(
 ) -> None:
     part = out_path.with_name(out_path.name + ".part")
     digest, got = hashlib.sha256(), 0
+    url = f"https://huggingface.co/{model.repo}/resolve/{model.revision}/{file.name}"
     with (
-        httpx.Client(timeout=600.0, follow_redirects=True, transport=transport) as client,
-        client.stream(
-            "GET", f"https://huggingface.co/{model.repo}/resolve/{model.revision}/{file.name}"
-        ) as resp,
+        httpx.Client(
+            timeout=httpx.Timeout(600.0, connect=10.0),
+            follow_redirects=True,
+            transport=transport,
+            **web.way(url),
+        ) as client,
+        client.stream("GET", url) as resp,
     ):
         if resp.status_code in (401, 403, 404, 410):  # moved, private or deleted
             raise RuntimeError(
@@ -1232,6 +1256,53 @@ def ensure_hub_instance_yaml(instance_path: Path) -> None:
     instance_path.write_text(yaml.safe_dump(doc, sort_keys=False), encoding="utf-8")
 
 
+def _launchd_env(name: str) -> str:
+    """Return a variable set in launchd via ``launchctl setenv``, or "" when absent."""
+    try:
+        done = subprocess.run(
+            ["launchctl", "getenv", name],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+    return done.stdout.strip() if done.returncode == 0 else ""
+
+
+def _merge_proxy_exceptions(*lists: str) -> str:
+    """Join comma-separated NO_PROXY lists in order, keeping each entry once."""
+    entries: list[str] = []
+    seen: set[str] = set()
+    for raw in lists:
+        for part in raw.split(","):
+            item = part.strip()
+            key = item.lower()
+            if item and key not in seen:
+                seen.add(key)
+                entries.append(item)
+    return ",".join(entries)
+
+
+def _proxy_exceptions() -> str:
+    """Combine launchd's own NO_PROXY settings with the local exceptions."""
+    return _merge_proxy_exceptions(
+        _launchd_env("NO_PROXY"),
+        _launchd_env("no_proxy"),
+        web.NEVER_THROUGH_A_PROXY,
+    )
+
+
+def _with_proxy_exceptions(
+    label: str, env: dict[str, str], *, no_proxy: str | None = None
+) -> dict[str, str]:
+    """Return the environment of a job, with the addresses that never go through a proxy."""
+    if label in WITHOUT_PROXY_EXCEPTIONS or {"NO_PROXY", "no_proxy"} & set(env):
+        return env
+    return {**env, "NO_PROXY": _proxy_exceptions() if no_proxy is None else no_proxy}
+
+
 def build_launchagent_specs(
     *,
     home: Path,
@@ -1248,6 +1319,7 @@ def build_launchagent_specs(
     certs_dir = home / ".sanctum" / "certs"
     log_dir = home / ".sanctum" / "logs"
     secrets_dir = home / ".sanctum" / "secrets"
+    no_proxy = _proxy_exceptions()
     base_env = {
         "HOME": str(home),
         "PATH": f"{bin_dir}:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin",
@@ -1323,7 +1395,7 @@ def build_launchagent_specs(
         doc: dict[str, Any] = {
             "Label": label,
             "ProgramArguments": args,
-            "EnvironmentVariables": env or base_env,
+            "EnvironmentVariables": _with_proxy_exceptions(label, env or base_env, no_proxy=no_proxy),
             "RunAtLoad": True,
             "ProcessType": "Standard",
             "StandardOutPath": lf,
@@ -1517,11 +1589,15 @@ def write_and_bootstrap_launchagents(
         if boot and not load_job(plist_path, label):
             refused.append(label)
     if refused:
-        console.print(
-            f"  [yellow]macOS did not take {len(refused)} service(s):[/] {', '.join(refused)}. "
-            "Run [cyan]sanctum haus start[/]"
-        )
+        _say_refused(refused)
     return written
+
+
+def _say_refused(labels: list[str]) -> None:
+    console.print(
+        f"  [yellow]macOS did not take {len(labels)} service(s):[/] {', '.join(labels)}. "
+        "Run [cyan]sanctum haus start[/]"
+    )
 
 
 def _launchctl(*args: str) -> int:
@@ -1570,6 +1646,98 @@ def load_job(plist_path: Path, label: str) -> bool:
     return True
 
 
+def _read_job(path: Path) -> dict[str, Any]:
+    """Read a job plist as a dict, or return {} when missing or unreadable."""
+    try:
+        spec = plistlib.loads(path.read_bytes())
+    except (
+        OSError,
+        ExpatError,
+        struct.error,
+        LookupError,
+        ArithmeticError,
+        AttributeError,
+        TypeError,
+        ValueError,
+        RecursionError,
+    ):
+        return {}
+    return spec if isinstance(spec, dict) else {}
+
+
+def _dump_job(spec: dict[str, Any]) -> bytes | None:
+    """Encode a job as XML plist bytes, or return None when plistlib cannot write it."""
+    try:
+        return plistlib.dumps(spec)
+    except (ValueError, TypeError, OverflowError, RecursionError):
+        return None
+
+
+def _replace_job(path: Path, data: bytes) -> None:
+    """Write ``data`` to the file behind ``path``, keeping its rights and any symbolic link."""
+    target = path.resolve(strict=True)
+    mode = stat.S_IMODE(target.stat().st_mode)
+    tmp = target.with_name(f"{target.name}.new")
+    try:
+        tmp.unlink(missing_ok=True)
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        try:
+            fh = os.fdopen(fd, "wb")
+        except BaseException:
+            os.close(fd)
+            raise
+        with fh:
+            fh.write(data)
+            os.fchmod(fh.fileno(), mode)
+        tmp.replace(target)
+    finally:
+        with contextlib.suppress(OSError):
+            tmp.unlink(missing_ok=True)
+
+
+def let_services_ask_directly() -> list[str]:
+    """Give the jobs of an older install the exceptions too. Returns the ones that run again with them.
+
+    Only an install writes the files of the jobs. A job that does not run stays away: only its file
+    changes.
+    """
+    if not has_daily_upkeep():
+        return []
+    agents_dir, again = Path.home() / "Library" / "LaunchAgents", []
+    no_proxy: str | None = None
+    for label, _ in CORE_LAUNCHAGENTS:
+        if label in WITHOUT_PROXY_EXCEPTIONS:
+            continue
+        path = agents_dir / f"{label}.plist"
+        match _read_job(path):
+            case {"ProgramArguments": [str(_), *_], "EnvironmentVariables": dict(old)} as spec:
+                if (
+                    isinstance(job_label := spec.get("Label"), str)
+                    and job_label in WITHOUT_PROXY_EXCEPTIONS
+                ):
+                    continue
+                if {"NO_PROXY", "no_proxy"} & set(old):
+                    continue
+                if no_proxy is None:
+                    no_proxy = _proxy_exceptions()
+                new = _with_proxy_exceptions(label, old, no_proxy=no_proxy)
+            case _:
+                continue  # it is not there, or somebody else wrote it
+        if new == old or (data := _dump_job({**spec, "EnvironmentVariables": new})) is None:
+            continue
+        try:
+            _replace_job(path, data)
+        except OSError:
+            continue
+        if (
+            label not in agent.stopped_by_user()
+            and _launchctl("print", f"gui/{os.getuid()}/{label}") == 0
+            and load_job(path, label)
+        ):
+            again.append(label)
+    return again
+
+
 def _force_flow_ha_env() -> dict[str, str]:
     """What Force Flow needs to send its alerts through the Home Assistant that was paired."""
     from sanctum_cli.devices import ha_green
@@ -1592,19 +1760,40 @@ def refresh_force_flow_agent(*, only_if_new: bool = False) -> bool:
     """
     label = "haus.sanctum.force-flow"
     agents_dir = Path.home() / "Library" / "LaunchAgents"
-    if not is_rust_suite_installed() or is_operator_haus() or is_fleet_satellite_or_pinned():
+    if not is_rust_suite_installed() or not has_daily_upkeep():
         return False
-    try:
-        spec = plistlib.loads((agents_dir / f"{label}.plist").read_bytes())
-    except (OSError, plistlib.InvalidFileException, ValueError):
+    path = agents_dir / f"{label}.plist"
+    match _read_job(path):
+        case {"Label": str(_), "ProgramArguments": [str(program), *_]} as spec:
+            raw_env = spec.get("EnvironmentVariables")
+            if raw_env is None:
+                old: dict[str, Any] = {}
+            elif isinstance(raw_env, dict) and all(isinstance(k, str) for k in raw_env):
+                old = raw_env
+            else:
+                return False
+        case _:
+            return False
+    if not Path(program).is_file():
         return False
-    old = spec.get("EnvironmentVariables") or {}
     kept = {name: value for name, value in old.items() if not name.startswith("FORCE_FLOW_HA_")}
-    spec["EnvironmentVariables"] = {**kept, **_force_flow_ha_env()}
-    if only_if_new and spec["EnvironmentVariables"] == old:
+    new_env = {**kept, **_force_flow_ha_env()}
+    if only_if_new and new_env == old:
+        return False
+    if (data := _dump_job({**spec, "EnvironmentVariables": new_env})) is None:
+        return False
+    wd = spec.get("WorkingDirectory")
+    try:
+        if isinstance(wd, str) and wd:
+            Path(wd).mkdir(parents=True, exist_ok=True)
+        _replace_job(path, data)
+    except OSError:
         return False
     runs = _launchctl("print", f"gui/{os.getuid()}/{label}") == 0
-    return bool(write_and_bootstrap_launchagents([spec], agents_dir=agents_dir, boot=runs)) and runs
+    if runs and not load_job(path, label):
+        _say_refused([label])
+        return False
+    return runs
 
 
 def force_flow_reaches_phone(*, wait_s: float = 15.0) -> bool:
@@ -1612,10 +1801,11 @@ def force_flow_reaches_phone(*, wait_s: float = 15.0) -> bool:
 
     It asks Home Assistant right after its start, so a fresh one gets a few seconds.
     """
+    url = "http://127.0.0.1:4077/health"
     deadline = time.monotonic() + wait_s
     while True:
         with contextlib.suppress(httpx.HTTPError, ValueError, TypeError, KeyError):
-            health = httpx.get("http://127.0.0.1:4077/health", timeout=2.0).json()
+            health = httpx.get(url, timeout=2.0, **web.way(url)).json()
             if health["channels"]["iphone"]["reachable"] is True:
                 return True
         if time.monotonic() >= deadline:
@@ -1649,21 +1839,26 @@ def first_breath_greeting(
             mlx_ctx.load_cert_chain(certfile=str(cli_cert[0]), keyfile=str(cli_cert[1]))
         verify_mlx = mlx_ctx
 
+    proxyd_url, mlx_url = "https://127.0.0.1:4040", "https://127.0.0.1:1337"
     deadline = time.monotonic() + max(0.0, wait_timeout_s)
     ready = False
     while True:
         proxyd_up = False
         mlx_up = False
         try:
-            with httpx.Client(timeout=2.0, verify=verify_proxyd, transport=transport) as c:
-                c.get("https://127.0.0.1:4040/health")  # any answer counts, see proxyd_health()
+            with httpx.Client(
+                timeout=2.0, transport=transport, **web.way(proxyd_url, verify_proxyd)
+            ) as c:
+                c.get(f"{proxyd_url}/health")  # any answer counts, see proxyd_health()
                 proxyd_up = True
         except Exception:
             proxyd_up = False
         if proxyd_up:
             try:
-                with httpx.Client(timeout=2.0, verify=verify_mlx, transport=transport) as c:
-                    mlx_up = c.get("https://127.0.0.1:1337/health").status_code < 400
+                with httpx.Client(
+                    timeout=2.0, transport=transport, **web.way(mlx_url, verify_mlx)
+                ) as c:
+                    mlx_up = c.get(f"{mlx_url}/health").status_code < 400
             except Exception:
                 mlx_up = False
         if proxyd_up and mlx_up:
@@ -1678,9 +1873,11 @@ def first_breath_greeting(
 
     t0 = time.monotonic()
     try:
-        with httpx.Client(timeout=60.0, verify=verify_proxyd, transport=transport) as client:
+        with httpx.Client(
+            timeout=60.0, transport=transport, **web.way(proxyd_url, verify_proxyd)
+        ) as client:
             r = client.post(
-                "https://127.0.0.1:4040/v1/chat/completions",
+                f"{proxyd_url}/v1/chat/completions",
                 headers={"Authorization": "Bearer sanctum-local"},
                 json={
                     "model": model,
@@ -1748,7 +1945,7 @@ def _probe_http(
             if client_cert and client_cert[0].is_file() and client_cert[1].is_file():
                 ctx.load_cert_chain(certfile=str(client_cert[0]), keyfile=str(client_cert[1]))
             verify = ctx
-        with httpx.Client(timeout=2.0, verify=verify) as client:
+        with httpx.Client(timeout=2.0, **web.way(url, verify)) as client:
             r = client.get(url)
             return any_answer or r.status_code < 500
     except Exception:
@@ -1859,7 +2056,7 @@ def post_r2d2_heartbeat(
     """Post a clean supervisor cycle heartbeat to chitti (:2188) with control-plane IPC token."""
     url = f"http://127.0.0.1:{port}/action"
     try:
-        with httpx.Client(timeout=2.0, transport=transport, trust_env=False) as client:
+        with httpx.Client(timeout=2.0, transport=transport, **web.way(url)) as client:
             r = client.post(
                 url,
                 headers=control_plane.headers(url),

@@ -48,6 +48,28 @@ def test_restic_env_for_repo_r2_and_s3() -> None:
             assert "B2_ACCOUNT_ID" not in env
 
 
+@pytest.mark.parametrize(
+    ("repo", "near"),
+    [
+        ("rest:http://nas.local:8000/", "nas.local"),
+        ("s3:http://127.0.0.1:9000/store", "127.0.0.1"),
+        ("rest:https://backup.example/", ""),
+        ("b2:my-bucket:sanctum", ""),
+        ("/Volumes/MyDisk/restic", ""),
+    ],
+)
+def test_a_store_at_home_is_no_call_for_a_proxy(repo: str, near: str) -> None:
+    """restic knows the settings of the shell, and not those of macOS."""
+    with patch("sanctum_cli.keychain.read", return_value="a-key"):
+        env = restic_env_for_repo(_repo(repo), base_env={"no_proxy": "nas.example"})
+        alone = restic_env_for_repo(_repo(repo), base_env={})
+    if near:
+        assert env["NO_PROXY"] == env["no_proxy"] == f"nas.example,{near}"
+        assert alone["NO_PROXY"] == alone["no_proxy"] == near
+    else:
+        assert env["no_proxy"] == "nas.example" and "NO_PROXY" not in {*env, *alone}
+
+
 def test_restic_env_for_repo_generic_s3_falls_back_to_base_env() -> None:
     def fake_read(*, account: str, service: str) -> str:
         if service == "svc":

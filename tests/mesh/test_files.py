@@ -33,7 +33,7 @@ def test_round_trip_on_loopback(tmp_path) -> None:
     server = ParcelServer(source, parcel, "127.0.0.1", 0)
     server.start()
     try:
-        ticket = encode_ticket(parcel, [server.url])
+        ticket = encode_ticket(parcel, ["http://127.0.0.1:9/v1/file", server.url])
         saved = receive_parcel(ticket, tmp_path / "inbox", Ed25519Signer().verify)
     finally:
         server.stop()

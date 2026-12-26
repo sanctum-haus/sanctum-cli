@@ -999,12 +999,13 @@ def test_a_long_error_is_cut_without_a_part_of_the_key(
     key = "0f9a" * 50
     cfg = onboard._config_with_provider_overrides(**{kind: onboard.CLOUDS[kind].settings})
     provider = make_provider(kind, cfg.cli.providers, key)
-    models = provider._sdk.models if kind == "claude" else provider._client.models
+    sdk = provider._sdk if kind == "claude" else provider._client
 
     def refuse(*_a: object, **_kw: object) -> None:
         raise RuntimeError(f"no team of this gateway has the key {key}")
 
-    monkeypatch.setattr(models, "retrieve" if kind == "claude" else "get", refuse)
+    monkeypatch.setattr(sdk, "with_options", lambda **_kw: sdk, raising=kind == "claude")
+    monkeypatch.setattr(sdk.models, "retrieve" if kind == "claude" else "get", refuse)
     assert provider.health().detail == "no team of this gateway has the key <your key>"
     provider.close()
 

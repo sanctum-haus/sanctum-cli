@@ -26,6 +26,7 @@ from rich.console import Console
 from rich.table import Table
 from rich.text import Text
 
+from sanctum_cli import web
 from sanctum_cli.devices import firewalla
 from sanctum_cli.errors import LocalError, UserError
 
@@ -448,6 +449,7 @@ def validate_firewalla_pairing(url: str, token: str, *, timeout: float = 10.0) -
             headers={"Authorization": f"Bearer {token}"},
             timeout=timeout,
             follow_redirects=False,
+            **web.way(clean_url),
         )
     except httpx.HTTPError as exc:
         return PairingResult("unreachable", False, f"bridge unreachable at {url}: {exc}")

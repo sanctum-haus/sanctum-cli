@@ -60,7 +60,7 @@ from urllib.parse import quote, urlsplit
 
 import httpx
 
-from sanctum_cli import config
+from sanctum_cli import config, web
 from sanctum_cli.devices import registry
 from sanctum_cli.devices.base import (
     Capability,
@@ -321,7 +321,10 @@ def _fetch_api(path: str, *, url: str | None = None, token: str | None = None) -
     safe_path = _encode_path(path)
     try:
         with httpx.Client(
-            transport=_ha_transport(), timeout=_HTTP_TIMEOUT_S, follow_redirects=False
+            transport=_ha_transport(),
+            timeout=_HTTP_TIMEOUT_S,
+            follow_redirects=False,
+            **web.way(base),
         ) as client:
             resp = client.get(
                 f"{base}{safe_path}",
@@ -370,7 +373,10 @@ def _get_api_json_strict(path: str) -> dict[str, Any] | None:
     safe_path = _encode_path(path)
     try:
         with httpx.Client(
-            transport=_ha_transport(), timeout=_HTTP_TIMEOUT_S, follow_redirects=False
+            transport=_ha_transport(),
+            timeout=_HTTP_TIMEOUT_S,
+            follow_redirects=False,
+            **web.way(base),
         ) as client:
             resp = client.get(
                 f"{base}{safe_path}",

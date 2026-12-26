@@ -23,21 +23,20 @@ import json
 import os
 import shutil
 import socket
+import ssl
 import subprocess
-import urllib.error
-import urllib.parse
-import urllib.request
 from datetime import datetime
 from pathlib import Path
-from typing import TYPE_CHECKING, Annotated, TypeVar
+from typing import TYPE_CHECKING, Annotated, Any, TypeVar
 
+import httpx
 import typer
 import yaml
 from rich.console import Console
 from rich.markup import escape
 from rich.text import Text
 
-from sanctum_cli import config, keychain
+from sanctum_cli import config, keychain, web
 from sanctum_cli.errors import (
     LocalError,
     NetworkError,
@@ -117,6 +116,26 @@ def _safe_probe(probe: Callable[[], _P]) -> _P | None:
 # ── HTTP + credential seams ────────────────────────────────────────────────────
 
 
+def _tailscale(method: str, path: str, *, seconds: float, **sent: Any) -> httpx.Response | None:
+    """1 call to the API of Tailscale, or None when it did not get there.
+
+    The certificates are the ones of Python: with Homebrew, they include those of a company."""
+    url = f"{_API}/{path}"
+    try:
+        return httpx.request(
+            method, url, timeout=seconds, **web.way(url, ssl.create_default_context()), **sent
+        )
+    except (httpx.HTTPError, httpx.InvalidURL, OSError, ValueError):
+        return None
+
+
+def _no_answer() -> NetworkError:
+    """It says nothing about the credential."""
+    return NetworkError(
+        "could not reach the Tailscale API", fix="check the internet connection, then try again"
+    )
+
+
 def _api_request(
     method: str,
     path: str,
@@ -138,31 +157,38 @@ def _api_request(
         headers["Content-Type"] = content_type
     if accept:
         headers["Accept"] = accept
-    data = body.encode("utf-8") if body is not None else None
-    req = urllib.request.Request(f"{_API}/{path}", data=data, method=method, headers=headers)
-    try:
-        with urllib.request.urlopen(req, timeout=_HTTP_TIMEOUT_S) as resp:
-            return (getattr(resp, "status", 200), resp.read().decode("utf-8", "replace"))
-    except urllib.error.HTTPError as exc:
-        return (exc.code, exc.read().decode("utf-8", "replace"))
-    except (urllib.error.URLError, OSError, ValueError):
+    content = body.encode("utf-8") if body is not None else None
+    answer = _tailscale(method, path, seconds=_HTTP_TIMEOUT_S, headers=headers, content=content)
+    if answer is None:
         return (0, "")
+    return (answer.status_code, answer.content.decode("utf-8", "replace"))
 
 
 def _mint_oauth_token(client_id: str, client_secret: str) -> str | None:
     """Mint a 1-hour access token from an OAuth client (never expires → nothing to
-    rotate). Returns the token, or None on any failure. Creds ride the POST body."""
-    data = urllib.parse.urlencode(
-        {"client_id": client_id, "client_secret": client_secret}
-    ).encode("utf-8")
-    req = urllib.request.Request(f"{_API}/oauth/token", data=data, method="POST")
+    rotate). Returns the token, or None when Tailscale refuses. Creds ride the POST body.
+    Raises ``NetworkError`` when nobody answers."""
+    pair = {"client_id": client_id, "client_secret": client_secret}
+    answer = _tailscale("POST", "oauth/token", seconds=_OAUTH_TIMEOUT_S, data=pair)
+    if answer is None:
+        raise _no_answer()
+    if not answer.is_success:
+        return None
     try:
-        with urllib.request.urlopen(req, timeout=_OAUTH_TIMEOUT_S) as resp:
-            payload = json.loads(resp.read().decode("utf-8", "replace"))
-    except (urllib.error.URLError, OSError, ValueError):
+        payload = json.loads(answer.content.decode("utf-8", "replace"))
+    except ValueError:
         return None
     token = payload.get("access_token") if isinstance(payload, dict) else None
     return token if isinstance(token, str) and token else None
+
+
+def _ask_for_both(token: str) -> tuple[int, int]:
+    """What Tailscale answers for the policy and for the devices: ``creds`` needs both."""
+    policy, _ = _api_request("GET", f"tailnet/{_TAILNET}/acl", token, accept="application/hujson")
+    devices, _ = _api_request("GET", f"tailnet/{_TAILNET}/devices", token)
+    if 0 in (policy, devices):
+        raise _no_answer()
+    return policy, devices
 
 
 def _kc_get(service: str) -> str | None:
@@ -181,7 +207,8 @@ def _resolve_token() -> tuple[str | None, str]:
     """Resolve a Tailscale API bearer token, PREFERRING a non-expiring OAuth client
     (mint a fresh 1h token), falling back to a legacy API key. Mirrors the order in
     ``apply-acl.sh:key()``. Returns (token_or_None, human source label). Raises
-    ``KeychainLockedError`` when only the locked Keychain can have one."""
+    ``KeychainLockedError`` when only the locked Keychain can have one, and ``NetworkError``
+    when Tailscale does not answer."""
     env_id = os.environ.get("TS_OAUTH_CLIENT_ID")
     env_secret = os.environ.get("TS_OAUTH_SECRET")
     client_id = client_secret = None
@@ -368,11 +395,15 @@ def _probe_cred() -> CredState:
         token, source = _resolve_token()
     except keychain.KeychainLockedError as exc:
         made = _credential_was_made()
-        return CredState(http_code=None, source="keychain", made=made, locked=exc.words)
+        return CredState(http_code=None, source="keychain", made=made, why=exc.words)
+    except NetworkError as exc:
+        return CredState(http_code=None, source="oauth", why=exc.message)
     if token is None:
         made = source != "none" or _credential_was_made()
         return CredState(http_code=0, source=source, made=made)
     code, _ = _api_request("GET", f"tailnet/{_TAILNET}/acl", token, accept="application/hujson")
+    if code == 0:
+        return CredState(http_code=None, source=source, why=_no_answer().message)
     return CredState(http_code=code, source=source)
 
 
@@ -387,9 +418,13 @@ def _probe_drift() -> AclDrift:
         if _credential_was_made():
             return AclDrift(in_sync=None, summary=exc.words)
         token = None
+    except NetworkError as exc:
+        return AclDrift(in_sync=None, summary=exc.message)
     if token is None:
         return AclDrift(in_sync=None, summary="no API credential to read the live ACL")
     code, body = _api_request("GET", f"tailnet/{_TAILNET}/acl", token, accept="application/hujson")
+    if code == 0:
+        return AclDrift(in_sync=None, summary=_no_answer().message)
     if code != 200:
         return AclDrift(in_sync=None, summary=f"could not read live ACL (HTTP {code})")
     return diff_acl(local, body)
@@ -672,8 +707,7 @@ def tailnet_creds() -> None:
             )
         )
 
-    acl_code, _ = _api_request("GET", f"tailnet/{_TAILNET}/acl", token, accept="application/hujson")
-    dev_code, _ = _api_request("GET", f"tailnet/{_TAILNET}/devices", token)
+    acl_code, dev_code = _ask_for_both(token)
     missing = []
     if acl_code != 200:
         missing.append("ACL (read+write) — needed to push the policy")

@@ -80,6 +80,28 @@ def test_the_files_come_from_the_pinned_revision(site: Site, tmp_path: Path) -> 
     assert {p.name: p.read_bytes() for p in (tmp_path / "model").iterdir()} == CONTENT
 
 
+@pytest.mark.parametrize("which", ["model", "suite", "dragon"])
+def test_a_download_waits_seconds_for_a_connection_and_minutes_for_data(
+    tmp_path: Path, which: str
+) -> None:
+    limits: list[dict[str, float]] = []
+
+    def nothing(request: httpx.Request) -> httpx.Response:
+        limits.append(request.extensions["timeout"])
+        return httpx.Response(404)
+
+    there, url, sha = httpx.MockTransport(nothing), "https://hive.test/file", "a" * 64
+    with pytest.raises((RuntimeError, httpx.HTTPStatusError)):
+        if which == "model":
+            haus_cmd.download_hf_snapshot(dragon_cmd.MODEL_9B, tmp_path, transport=there)
+        elif which == "suite":
+            haus_cmd.download_and_install_rust_suite(url, sha, tmp_path, transport=there)
+        else:
+            dragon_cmd._download_and_verify_bundle(url, sha, tmp_path, transport=there)
+    assert limits[0]["connect"] == 10
+    assert limits[0]["read"] >= 300
+
+
 def test_a_complete_download_is_not_fetched_again(site: Site, tmp_path: Path) -> None:
     _fetch(site, tmp_path)
     site.paths.clear()

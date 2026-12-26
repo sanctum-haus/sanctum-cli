@@ -38,7 +38,7 @@ from rich.panel import Panel
 from rich.prompt import Confirm
 from rich.table import Table
 
-from sanctum_cli import config, keychain
+from sanctum_cli import config, keychain, web
 from sanctum_cli.backends.b2 import (
     KEYCHAIN_ACCOUNT,
     KEYCHAIN_ACCOUNT_RESTIC,
@@ -209,8 +209,9 @@ _TOKEN_FIX = (
 def _list_buckets(creds: _R2Creds) -> list[str]:
     """Auth probe: returns bucket names. Raises UserError on auth failure."""
     headers = _sigv4_sign(creds, "GET", "/")
+    url = f"{creds.endpoint}/"
     try:
-        r = httpx.get(creds.endpoint + "/", headers=headers, timeout=HTTP_TIMEOUT_S)
+        r = httpx.get(url, headers=headers, timeout=HTTP_TIMEOUT_S, **web.way(url))
     except httpx.HTTPError as exc:
         msg = f"R2 ListBuckets network failure: {exc}"
         raise UserError(msg, fix="check connectivity to *.r2.cloudflarestorage.com") from exc
@@ -227,10 +228,9 @@ def _list_buckets(creds: _R2Creds) -> list[str]:
 def _create_bucket(creds: _R2Creds, bucket: str) -> None:
     """Idempotent: BucketAlreadyOwnedByYou is treated as success."""
     headers = _sigv4_sign(creds, "PUT", f"/{bucket}")
+    url = f"{creds.endpoint}/{bucket}"
     try:
-        r = httpx.put(
-            f"{creds.endpoint}/{bucket}", headers=headers, timeout=HTTP_TIMEOUT_S
-        )
+        r = httpx.put(url, headers=headers, timeout=HTTP_TIMEOUT_S, **web.way(url))
     except httpx.HTTPError as exc:
         msg = f"R2 CreateBucket network failure: {exc}"
         raise UserError(msg) from exc

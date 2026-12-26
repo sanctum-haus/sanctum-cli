@@ -121,7 +121,7 @@ def _internet_row(path: InternetPath | None) -> Probe:
             "Internet",
             Health.DOWN,
             path.detail or "General HTTPS broken",
-            action="Check the modem and the WAN port of the Firewalla",
+            action="Check the modem and your router",
         )
     return Probe("Internet", Health.UNKNOWN, path.detail or "incomplete probe")
 

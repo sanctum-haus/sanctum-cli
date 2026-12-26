@@ -294,10 +294,10 @@ def build_speed_report(runner: Runner, *, firewalla_present: bool, run_live: boo
     bottleneck, ceiling = speedtest.find_bottleneck(hops=hops, on_wifi=on_wifi)
 
     multi = single = None
-    inconclusive = False
+    inconclusive, http_status = False, None
     if run_live:
         raw = runner(("live_test",))
-        multi, single, inconclusive = _parse_live(raw)
+        multi, single, inconclusive, http_status = _parse_live(raw)
 
     pppoe = "pppoe" in runner(("wan_kind",)).lower()
     verdict, advice = speedtest.classify_throughput(
@@ -308,6 +308,7 @@ def build_speed_report(runner: Runner, *, firewalla_present: bool, run_live: boo
         bottleneck=bottleneck,
         pppoe=pppoe,
         test_inconclusive=inconclusive,
+        http_status=http_status,
     )
     return SpeedReport(
         multi_gbps=multi,
@@ -319,24 +320,27 @@ def build_speed_report(runner: Runner, *, firewalla_present: bool, run_live: boo
         verdict=verdict,
         advice=advice,
         test_inconclusive=inconclusive,
+        http_status=http_status,
     )
 
 
-def _parse_live(raw: str) -> tuple[float | None, float | None, bool]:
+def _parse_live(raw: str) -> tuple[float | None, float | None, bool, int | None]:
     """Decode the JSON the live-test runner tag returns; tolerate junk/empty."""
     if not raw.strip():
-        return (None, None, True)
+        return (None, None, True, None)
     try:
         data = json.loads(raw)
     except (ValueError, TypeError):
-        return (None, None, True)
+        return (None, None, True, None)
     multi = data.get("multi_gbps")
     single = data.get("single_gbps")
     inconclusive = bool(data.get("inconclusive", False))
+    status = data.get("http_status")
     return (
         float(multi) if isinstance(multi, (int, float)) else None,
         float(single) if isinstance(single, (int, float)) else None,
         inconclusive,
+        status if isinstance(status, int) else None,
     )
 
 
@@ -351,6 +355,7 @@ def _speed_to_dict(r: SpeedReport) -> dict[str, object]:
         "verdict": r.verdict,
         "advice": list(r.advice),
         "test_inconclusive": r.test_inconclusive,
+        "http_status": r.http_status,
     }
 
 
@@ -360,9 +365,14 @@ def _live_runner(base: Runner, streams: int) -> Runner:
 
     def runner(tag: tuple[str, ...]) -> str:
         if tag == ("live_test",):
-            multi, single, inconclusive = system.live_throughput(streams)
+            multi, single, inconclusive, status = system.live_throughput(streams)
             return json.dumps(
-                {"multi_gbps": multi, "single_gbps": single, "inconclusive": inconclusive}
+                {
+                    "multi_gbps": multi,
+                    "single_gbps": single,
+                    "inconclusive": inconclusive,
+                    "http_status": status,
+                }
             )
         return base(tag)
 
