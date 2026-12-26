@@ -24,6 +24,8 @@ import secrets
 import shutil
 import socket
 import ssl
+import stat
+import struct
 import subprocess
 import tarfile
 import tempfile
@@ -146,9 +148,15 @@ CORE_LAUNCHAGENTS: tuple[tuple[str, str], ...] = (
 RETIRED_LAUNCHAGENTS = ("haus.sanctum.pressure-valve",)
 RETIRED_PROGRAMS = ("sanctum-pressure-valve",)
 
-# The first 2 call nobody. The CLI looks at the settings of macOS itself (web.py), and with a variable such
-# as NO_PROXY in its environment, Python would no longer see the proxy that stands there.
-WITHOUT_PROXY_EXCEPTIONS = ("sanctum-presidio", "sanctum-mlx", "sanctum")
+# Presidio and the brains call nobody. The CLI jobs read the proxy of macOS itself, and r2d2 is the
+# heartbeat itself.
+WITHOUT_PROXY_EXCEPTIONS = (
+    "haus.sanctum.presidio",
+    "haus.sanctum.mlx",
+    "haus.sanctum.mlx-coder",
+    "haus.sanctum.endocrine-gland",
+    "haus.sanctum.r2d2",
+)
 
 
 def sanctum_root() -> Path:
@@ -711,6 +719,7 @@ def _start_lost_services() -> list[str]:
 
 def _care_for_services() -> str:
     """The daily upkeep of the services. Returns the problem that is left, or ""."""
+    let_services_ask_directly()
     _start_lost_services()
     return services_problem()
 
@@ -1247,11 +1256,51 @@ def ensure_hub_instance_yaml(instance_path: Path) -> None:
     instance_path.write_text(yaml.safe_dump(doc, sort_keys=False), encoding="utf-8")
 
 
-def _with_proxy_exceptions(program: str, env: dict[str, str]) -> dict[str, str]:
-    """The environment of a job, with the addresses that never go through a proxy."""
-    if Path(program).name in WITHOUT_PROXY_EXCEPTIONS or {"NO_PROXY", "no_proxy"} & set(env):
+def _launchd_env(name: str) -> str:
+    """Return a variable set in launchd via ``launchctl setenv``, or "" when absent."""
+    try:
+        done = subprocess.run(
+            ["launchctl", "getenv", name],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+    return done.stdout.strip() if done.returncode == 0 else ""
+
+
+def _merge_proxy_exceptions(*lists: str) -> str:
+    """Join comma-separated NO_PROXY lists in order, keeping each entry once."""
+    entries: list[str] = []
+    seen: set[str] = set()
+    for raw in lists:
+        for part in raw.split(","):
+            item = part.strip()
+            key = item.lower()
+            if item and key not in seen:
+                seen.add(key)
+                entries.append(item)
+    return ",".join(entries)
+
+
+def _proxy_exceptions() -> str:
+    """Combine launchd's own NO_PROXY settings with the local exceptions."""
+    return _merge_proxy_exceptions(
+        _launchd_env("NO_PROXY"),
+        _launchd_env("no_proxy"),
+        web.NEVER_THROUGH_A_PROXY,
+    )
+
+
+def _with_proxy_exceptions(
+    label: str, env: dict[str, str], *, no_proxy: str | None = None
+) -> dict[str, str]:
+    """Return the environment of a job, with the addresses that never go through a proxy."""
+    if label in WITHOUT_PROXY_EXCEPTIONS or {"NO_PROXY", "no_proxy"} & set(env):
         return env
-    return {**env, "NO_PROXY": web.NEVER_THROUGH_A_PROXY}
+    return {**env, "NO_PROXY": _proxy_exceptions() if no_proxy is None else no_proxy}
 
 
 def build_launchagent_specs(
@@ -1270,6 +1319,7 @@ def build_launchagent_specs(
     certs_dir = home / ".sanctum" / "certs"
     log_dir = home / ".sanctum" / "logs"
     secrets_dir = home / ".sanctum" / "secrets"
+    no_proxy = _proxy_exceptions()
     base_env = {
         "HOME": str(home),
         "PATH": f"{bin_dir}:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin",
@@ -1345,7 +1395,7 @@ def build_launchagent_specs(
         doc: dict[str, Any] = {
             "Label": label,
             "ProgramArguments": args,
-            "EnvironmentVariables": _with_proxy_exceptions(args[0], env or base_env),
+            "EnvironmentVariables": _with_proxy_exceptions(label, env or base_env, no_proxy=no_proxy),
             "RunAtLoad": True,
             "ProcessType": "Standard",
             "StandardOutPath": lf,
@@ -1539,11 +1589,15 @@ def write_and_bootstrap_launchagents(
         if boot and not load_job(plist_path, label):
             refused.append(label)
     if refused:
-        console.print(
-            f"  [yellow]macOS did not take {len(refused)} service(s):[/] {', '.join(refused)}. "
-            "Run [cyan]sanctum haus start[/]"
-        )
+        _say_refused(refused)
     return written
+
+
+def _say_refused(labels: list[str]) -> None:
+    console.print(
+        f"  [yellow]macOS did not take {len(labels)} service(s):[/] {', '.join(labels)}. "
+        "Run [cyan]sanctum haus start[/]"
+    )
 
 
 def _launchctl(*args: str) -> int:
@@ -1593,12 +1647,52 @@ def load_job(plist_path: Path, label: str) -> bool:
 
 
 def _read_job(path: Path) -> dict[str, Any]:
-    """What the file of a job says. Empty when there is none, or nobody can read it."""
+    """Read a job plist as a dict, or return {} when missing or unreadable."""
     try:
         spec = plistlib.loads(path.read_bytes())
-    except (OSError, ValueError, ExpatError):
+    except (
+        OSError,
+        ExpatError,
+        struct.error,
+        LookupError,
+        ArithmeticError,
+        AttributeError,
+        TypeError,
+        ValueError,
+        RecursionError,
+    ):
         return {}
     return spec if isinstance(spec, dict) else {}
+
+
+def _dump_job(spec: dict[str, Any]) -> bytes | None:
+    """Encode a job as XML plist bytes, or return None when plistlib cannot write it."""
+    try:
+        return plistlib.dumps(spec)
+    except (ValueError, TypeError, OverflowError, RecursionError):
+        return None
+
+
+def _replace_job(path: Path, data: bytes) -> None:
+    """Write ``data`` to the file behind ``path``, keeping its rights and any symbolic link."""
+    target = path.resolve(strict=True)
+    mode = stat.S_IMODE(target.stat().st_mode)
+    tmp = target.with_name(f"{target.name}.new")
+    try:
+        tmp.unlink(missing_ok=True)
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        try:
+            fh = os.fdopen(fd, "wb")
+        except BaseException:
+            os.close(fd)
+            raise
+        with fh:
+            fh.write(data)
+            os.fchmod(fh.fileno(), mode)
+        tmp.replace(target)
+    finally:
+        with contextlib.suppress(OSError):
+            tmp.unlink(missing_ok=True)
 
 
 def let_services_ask_directly() -> list[str]:
@@ -1610,22 +1704,36 @@ def let_services_ask_directly() -> list[str]:
     if not has_daily_upkeep():
         return []
     agents_dir, again = Path.home() / "Library" / "LaunchAgents", []
+    no_proxy: str | None = None
     for label, _ in CORE_LAUNCHAGENTS:
+        if label in WITHOUT_PROXY_EXCEPTIONS:
+            continue
         path = agents_dir / f"{label}.plist"
         match _read_job(path):
-            case {"ProgramArguments": [str(program), *_], "EnvironmentVariables": dict(old)} as spec:
-                new = _with_proxy_exceptions(program, old)
+            case {"ProgramArguments": [str(_), *_], "EnvironmentVariables": dict(old)} as spec:
+                if (
+                    isinstance(job_label := spec.get("Label"), str)
+                    and job_label in WITHOUT_PROXY_EXCEPTIONS
+                ):
+                    continue
+                if {"NO_PROXY", "no_proxy"} & set(old):
+                    continue
+                if no_proxy is None:
+                    no_proxy = _proxy_exceptions()
+                new = _with_proxy_exceptions(label, old, no_proxy=no_proxy)
             case _:
                 continue  # it is not there, or somebody else wrote it
-        if new == old:
+        if new == old or (data := _dump_job({**spec, "EnvironmentVariables": new})) is None:
             continue
-        whole = path.with_suffix(".plist.new")
         try:
-            whole.write_bytes(plistlib.dumps({**spec, "EnvironmentVariables": new}))
-            whole.replace(path)
-        except OSError:  # the disk is full
+            _replace_job(path, data)
+        except OSError:
             continue
-        if _launchctl("print", f"gui/{os.getuid()}/{label}") == 0 and load_job(path, label):
+        if (
+            label not in agent.stopped_by_user()
+            and _launchctl("print", f"gui/{os.getuid()}/{label}") == 0
+            and load_job(path, label)
+        ):
             again.append(label)
     return again
 
@@ -1652,17 +1760,40 @@ def refresh_force_flow_agent(*, only_if_new: bool = False) -> bool:
     """
     label = "haus.sanctum.force-flow"
     agents_dir = Path.home() / "Library" / "LaunchAgents"
-    if not is_rust_suite_installed() or is_operator_haus() or is_fleet_satellite_or_pinned():
+    if not is_rust_suite_installed() or not has_daily_upkeep():
         return False
-    if not (spec := _read_job(agents_dir / f"{label}.plist")):
+    path = agents_dir / f"{label}.plist"
+    match _read_job(path):
+        case {"Label": str(_), "ProgramArguments": [str(program), *_]} as spec:
+            raw_env = spec.get("EnvironmentVariables")
+            if raw_env is None:
+                old: dict[str, Any] = {}
+            elif isinstance(raw_env, dict) and all(isinstance(k, str) for k in raw_env):
+                old = raw_env
+            else:
+                return False
+        case _:
+            return False
+    if not Path(program).is_file():
         return False
-    old = spec.get("EnvironmentVariables") or {}
     kept = {name: value for name, value in old.items() if not name.startswith("FORCE_FLOW_HA_")}
-    spec["EnvironmentVariables"] = {**kept, **_force_flow_ha_env()}
-    if only_if_new and spec["EnvironmentVariables"] == old:
+    new_env = {**kept, **_force_flow_ha_env()}
+    if only_if_new and new_env == old:
+        return False
+    if (data := _dump_job({**spec, "EnvironmentVariables": new_env})) is None:
+        return False
+    wd = spec.get("WorkingDirectory")
+    try:
+        if isinstance(wd, str) and wd:
+            Path(wd).mkdir(parents=True, exist_ok=True)
+        _replace_job(path, data)
+    except OSError:
         return False
     runs = _launchctl("print", f"gui/{os.getuid()}/{label}") == 0
-    return bool(write_and_bootstrap_launchagents([spec], agents_dir=agents_dir, boot=runs)) and runs
+    if runs and not load_job(path, label):
+        _say_refused([label])
+        return False
+    return runs
 
 
 def force_flow_reaches_phone(*, wait_s: float = 15.0) -> bool:
@@ -2735,7 +2866,6 @@ def haus_heartbeat() -> None:
     problems: list[str] = []
     if has_daily_upkeep():
         _forget_old_stops()
-        let_services_ask_directly()
         name_every_seat()
         problems = upkeep.run(
             sanctum_root(),

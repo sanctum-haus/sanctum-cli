@@ -92,7 +92,14 @@ def render_speed(console: Console, report: SpeedReport) -> None:
     if no_number:
         ran = "Live download not run (audit-only)."
         if report.test_inconclusive:
-            ran = "The live download got no answer."
+            if status := report.http_status:
+                ran = (
+                    f"The speed test server limited tests from this address (HTTP {status})."
+                    if status in (403, 429)
+                    else f"The speed test server answered with HTTP {status}."
+                )
+            else:
+                ran = "The live download got no answer."
         console.print(f"[dim]{ran} Showing the path ceiling and interpretation.[/]")
     else:
         measured = Table(show_header=True, header_style="bold", title="Measured (side by side)")

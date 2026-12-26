@@ -350,6 +350,15 @@ def test_a_job_of_another_lane_is_never_touched(
     assert (plist.read_bytes(), loads) == (before, [])
 
 
+def test_the_user_hears_that_macos_refused_the_alerts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _suite(tmp_path, monkeypatch, runs=True)
+    monkeypatch.setattr(haus_cmd, "load_job", lambda *_: False)
+    assert haus_cmd.refresh_force_flow_agent() is False
+    assert "did not take 1 service" in " ".join(capsys.readouterr().out.split())
+
+
 def test_a_missing_or_broken_job_file_is_left_alone(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     plist, loads = _suite(tmp_path, monkeypatch, runs=True)
     broken = "<?xml version='1.0'?><!-- a -- b --><plist><dict/></plist>"

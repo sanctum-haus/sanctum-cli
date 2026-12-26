@@ -81,3 +81,4 @@ class SpeedReport:
     verdict: str
     advice: tuple[str, ...]
     test_inconclusive: bool = False
+    http_status: int | None = None  # what the server of the test said when it refused

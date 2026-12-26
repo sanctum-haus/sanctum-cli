@@ -1438,6 +1438,8 @@ def _why_not(kind: str, problem: str, settings: dict[str, Any], key: str) -> str
     if is_key_problem(problem):
         wait = " (a new one can need 1 minute)" if who == "Google" else ""
         why = f"{who} does not accept this key{wait}"
+    elif "is busy at the moment" in problem and not theirs:
+        why = redact_keys(problem.replace(key, "<your key>") if key else problem)
     else:
         shown = redact_keys(problem.replace(key, "<your key>") if key else problem)
         why = f"no good answer from {who} ({shown or 'nothing came back'})"

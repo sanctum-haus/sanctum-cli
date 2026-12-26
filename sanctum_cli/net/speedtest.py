@@ -70,6 +70,7 @@ def classify_throughput(
     bottleneck: str = "your slowest hop",
     pppoe: bool = False,
     test_inconclusive: bool = False,
+    http_status: int | None = None,
 ) -> tuple[str, tuple[str, ...]]:
     """Return (verdict, advice tuple) — the honest interpretation of the numbers.
 
@@ -84,11 +85,28 @@ def classify_throughput(
     best = _best(multi_gbps, single_gbps)
 
     if test_inconclusive and best is None:
-        verdict = "There is no number: the server of the speed test did not answer."
-        advice.append(
-            "Check your internet connection. The test goes past a proxy, because a proxy would "
-            "show its own speed. Where only a proxy reaches the internet, the test cannot run."
-        )
+        if http_status in (403, 429):
+            verdict = (
+                "There is no number: the server of the speed test limits tests from "
+                f"this address for now (HTTP {http_status})."
+            )
+            advice.append(
+                "Re-run later, or install the Ookla `speedtest` CLI for a cleaner number."
+            )
+        elif http_status is not None:
+            verdict = (
+                "There is no number: the server of the speed test answered with "
+                f"HTTP {http_status}."
+            )
+            advice.append(
+                "Re-run later, or install the Ookla `speedtest` CLI for a cleaner number."
+            )
+        else:
+            verdict = "There is no number: the server of the speed test did not answer."
+            advice.append(
+                "Check your internet connection. The test goes past a proxy, because a proxy would "
+                "show its own speed. Where only a proxy reaches the internet, the test cannot run."
+            )
     elif test_inconclusive:
         verdict = (
             "The live test was endpoint-limited, not network-limited — "

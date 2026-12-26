@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import pytest
+
 from sanctum_cli.net import render
 from sanctum_cli.net.playbooks import BUILTINS
-from sanctum_cli.net.types import Nat, TopologyReport
+from sanctum_cli.net.types import Nat, SpeedReport, TopologyReport
 
 
 def _report(**kw: object) -> TopologyReport:
@@ -120,3 +122,27 @@ def test_render_speed_no_test_shows_audit_only() -> None:
     render.render_speed(con, _speed(multi_gbps=None, single_gbps=None))
     out = con.export_text().lower()
     assert "not run" in out or "audit" in out or "skipped" in out
+
+
+@pytest.mark.parametrize("status", [429, 403, 503])
+def test_render_speed_with_http_status_does_not_say_no_answer(status: int) -> None:
+    """An HTTP status from the speed test server is an answer, not silence."""
+    from rich.console import Console
+
+    report = SpeedReport(
+        multi_gbps=None,
+        single_gbps=None,
+        ceiling_gbps=10.0,
+        on_wifi=False,
+        hops=(("router port", 10000),),
+        bottleneck="router port (10.0 Gbps link)",
+        verdict=f"There is no number (HTTP {status}).",
+        advice=(),
+        test_inconclusive=True,
+        http_status=status,
+    )
+    con = Console(record=True, width=100)
+    render.render_speed(con, report)
+    out = con.export_text()
+    assert f"HTTP {status}" in out
+    assert "got no answer" not in out.lower()

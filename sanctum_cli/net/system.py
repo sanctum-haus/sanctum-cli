@@ -380,8 +380,11 @@ def _ookla_download_mbps() -> float | None:
     return parse_speedtest_cli_mbps(out) if out else None
 
 
-def _one_stream_mbps(url: str, deadline: float) -> float | None:
-    """Download one bounded stream; return its Mbps, or None on failure/timeout."""
+def _one_stream_mbps(url: str, deadline: float, refusals: list[int] | None = None) -> float | None:
+    """Download one bounded stream; return its Mbps, or None on failure/timeout.
+
+    When the server refuses, its HTTP status goes into ``refusals``.
+    """
     budget = deadline - time.monotonic()
     if budget <= 0:
         return None
@@ -398,6 +401,11 @@ def _one_stream_mbps(url: str, deadline: float) -> float | None:
                     break
                 total += len(chunk)
         elapsed = time.monotonic() - start
+    except urllib.error.HTTPError as exc:
+        exc.close()
+        if refusals is not None:
+            refusals.append(exc.code)
+        return None
     except (urllib.error.URLError, OSError, ValueError):
         return None
     if elapsed <= 0 or total <= 0:
@@ -407,8 +415,8 @@ def _one_stream_mbps(url: str, deadline: float) -> float | None:
 
 def live_throughput(
     streams: int = 8, *, duration: float = 10.0
-) -> tuple[float | None, float | None, bool]:
-    """Return (multi_gbps, single_gbps, inconclusive).
+) -> tuple[float | None, float | None, bool, int | None]:
+    """Return (multi_gbps, single_gbps, inconclusive, the HTTP status when the server refused all).
 
     Prefers the Ookla `speedtest` CLI (single authoritative number for both).
     Otherwise runs N bounded parallel HTTPS streams (summed) AND one lone
@@ -421,7 +429,7 @@ def live_throughput(
     if ookla is not None:
         gbps = round(ookla / 1000, 3)
         # Ookla is already multi-connection; no separate single-stream contrast.
-        return gbps, None, False
+        return gbps, None, False, None
 
     streams = max(1, streams)
     url = _DOWN_URL.format(n=_STREAM_BYTES)
@@ -429,9 +437,12 @@ def live_throughput(
     # Multi-stream: N parallel, summed throughput within the duration budget.
     multi_deadline = time.monotonic() + duration
     results: list[float | None] = []
+    refusals: list[int] = []
     try:
         with ThreadPoolExecutor(max_workers=streams) as pool:
-            futures = [pool.submit(_one_stream_mbps, url, multi_deadline) for _ in range(streams)]
+            futures = [
+                pool.submit(_one_stream_mbps, url, multi_deadline, refusals) for _ in range(streams)
+            ]
             results = [f.result() for f in futures]
     except (RuntimeError, OSError):
         results = []
@@ -439,14 +450,15 @@ def live_throughput(
     multi_mbps = sum(ok) if ok else None
 
     # Single-stream contrast (one connection), shorter budget.
-    single_mbps = _one_stream_mbps(url, time.monotonic() + min(duration, 6.0))
+    single_mbps = _one_stream_mbps(url, time.monotonic() + min(duration, 6.0), refusals)
 
     inconclusive = len(ok) < max(1, streams // 2)  # fewer than half completed
     multi_gbps = round(multi_mbps / 1000, 3) if multi_mbps is not None else None
     single_gbps = round(single_mbps / 1000, 3) if single_mbps is not None else None
     if multi_gbps is None and single_gbps is None:
         inconclusive = True
-    return multi_gbps, single_gbps, inconclusive
+        return None, None, inconclusive, refusals[-1] if refusals else None
+    return multi_gbps, single_gbps, inconclusive, None
 
 
 # ─── single-NAT (Bell Advanced DMZ) mutating Firewalla/firerouter ops ─────────

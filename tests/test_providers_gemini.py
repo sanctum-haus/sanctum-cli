@@ -2,17 +2,25 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
+import socket
+import threading
+import time
 from decimal import Decimal
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import SimpleNamespace
+from typing import Any
 from unittest.mock import MagicMock, patch
 
 import pytest
 from google.genai import types as genai_types
 
+from sanctum_cli import web
 from sanctum_cli.config import GeminiProvider as GeminiProviderConfig
 from sanctum_cli.config import KeychainRef
-from sanctum_cli.providers.base import ChatOpts, Message, Usage
+from sanctum_cli.providers import base, gemini
+from sanctum_cli.providers.base import ChatOpts, Message, Usage, is_outage
 from sanctum_cli.providers.gemini import (
     DIRECT_MODELS,
     INPUT_USD_PER_M,
@@ -163,7 +171,7 @@ def test_health_asks_for_the_model_of_the_chat(model: str, asked: str) -> None:
     snap = p.health()
     assert snap.ok is True
     assert snap.latency_ms is not None
-    limit = {"http_options": {"timeout": 5000}}
+    limit = {"http_options": {"timeout": 10000}}
     client.models.get.assert_called_once_with(model=asked, config=limit)
 
 
@@ -535,3 +543,174 @@ def test_proxy_chat_multimodal_attachments_encoded_as_image_url() -> None:
         ]
     finally:
         p.close()
+
+
+def _start_gemini_stub(
+    *,
+    seen_timeouts: list[str | None],
+    delay_event: threading.Event | None = None,
+) -> tuple[ThreadingHTTPServer, str]:
+    """Local stand-in that refuses X-Server-Timeout below 10 seconds as Google does."""
+
+    class Handler(BaseHTTPRequestHandler):
+        def _respond(self) -> None:
+            length = int(self.headers.get("Content-Length", "0"))
+            if length:
+                self.rfile.read(length)
+            raw_timeout = self.headers.get("X-Server-Timeout")
+            seen_timeouts.append(raw_timeout)
+            if delay_event is not None:
+                delay_event.wait(timeout=5.0)
+                return
+            if raw_timeout is not None and int(raw_timeout) < 10:
+                code = 400
+                body: dict[str, object] = {
+                    "error": {
+                        "code": 400,
+                        "message": (
+                            f"Manually set deadline {raw_timeout}s is too short. "
+                            "Minimum allowed deadline is 10s."
+                        ),
+                        "status": "INVALID_ARGUMENT",
+                    }
+                }
+            elif self.command == "POST":
+                code = 200
+                body = {
+                    "candidates": [
+                        {
+                            "content": {"role": "model", "parts": [{"text": "ok"}]},
+                            "finishReason": "STOP",
+                        }
+                    ]
+                }
+            else:
+                code = 200
+                body = {"name": "models/gemini-3.8-flash", "displayName": "Gemini"}
+            raw = json.dumps(body).encode("utf-8")
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
+        def do_GET(self) -> None:
+            self._respond()
+
+        def do_POST(self) -> None:
+            self._respond()
+
+        def log_message(self, *_args: object) -> None:
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server, f"http://127.0.0.1:{server.server_address[1]}"
+
+
+def test_health_sends_server_timeout_at_least_10_seconds() -> None:
+    """Google refuses X-Server-Timeout below 10s with HTTP 400."""
+    seen: list[str | None] = []
+    server, url = _start_gemini_stub(seen_timeouts=seen)
+    cfg = GeminiProviderConfig(via="direct", endpoint=url, timeout_s=120)
+    p = GeminiProvider(cfg, api_key="a-key-of-nobody-0123456789")
+    try:
+        snap = p.health()
+        assert snap.ok is True, snap.detail
+        assert seen and all(t is not None and int(t) >= 10 for t in seen)
+    finally:
+        p.close()
+        server.shutdown()
+        server.server_close()
+
+
+def test_chat_never_sends_server_timeout_below_10_seconds() -> None:
+    """A short timeout_s in settings still sends at least 10s in X-Server-Timeout."""
+    seen: list[str | None] = []
+    server, url = _start_gemini_stub(seen_timeouts=seen)
+    cfg = GeminiProviderConfig(via="direct", endpoint=url, timeout_s=5)
+    p = GeminiProvider(cfg, api_key="a-key-of-nobody-0123456789")
+    try:
+        chunks = list(p.chat([Message(role="user", content="hi")], ChatOpts(stream=False)))
+        assert chunks == ["ok"]
+        assert seen and all(t is not None and int(t) >= 10 for t in seen)
+    finally:
+        p.close()
+        server.shutdown()
+        server.server_close()
+
+
+def test_health_ends_at_health_timeout_on_silent_server(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Health stays bounded at 10s instead of waiting for the full chat timeout."""
+    assert gemini.HEALTH_TIMEOUT_S == 10.0
+    monkeypatch.setattr(gemini, "HEALTH_TIMEOUT_S", 0.3)
+    monkeypatch.setattr(base, "CONNECT_TIMEOUT_S", 0.3)
+    stop = threading.Event()
+    seen: list[str | None] = []
+    server, url = _start_gemini_stub(seen_timeouts=seen, delay_event=stop)
+    cfg = GeminiProviderConfig(via="direct", endpoint=url, timeout_s=120)
+    p = GeminiProvider(cfg, api_key="a-key-of-nobody-0123456789")
+    try:
+        t0 = time.monotonic()
+        snap = p.health()
+        elapsed = time.monotonic() - t0
+        assert snap.ok is False
+        assert elapsed < 2.0
+    finally:
+        stop.set()
+        p.close()
+        server.shutdown()
+        server.server_close()
+
+
+def test_chat_through_dead_tunnel_reports_no_connection_without_wrong_timeout(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A dead SOCKS tunnel fails on connect and never blames the 120s answer limit."""
+    listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    listener.bind(("127.0.0.1", 0))
+    listener.listen(5)
+    port = int(listener.getsockname()[1])
+    accepted: list[socket.socket] = []
+
+    def accept_loop() -> None:
+        while True:
+            try:
+                conn, _ = listener.accept()
+            except OSError:
+                break
+            accepted.append(conn)
+
+    thread = threading.Thread(target=accept_loop, daemon=True)
+    thread.start()
+    opened: list[Any] = []
+    real_init = web._Line.__init__
+
+    def track_line(self: Any, stream: Any, limit: float | None, answers: int) -> None:
+        opened.append(stream)
+        real_init(self, stream, limit, answers)
+
+    monkeypatch.setattr(web._Line, "__init__", track_line)
+    monkeypatch.setenv("ALL_PROXY", f"socks5h://127.0.0.1:{port}")
+    monkeypatch.setattr(base, "CONNECT_TIMEOUT_S", 0.2)
+    cfg = GeminiProviderConfig(via="direct", endpoint="http://gemini.example", timeout_s=120)
+    p = GeminiProvider(cfg, api_key="a-key-of-nobody-0123456789")
+    try:
+        with pytest.raises(ConnectionError) as ei:
+            list(p.chat([Message(role="user", content="hi")], ChatOpts(stream=False)))
+        text = str(ei.value).lower()
+        assert "could not connect" in text
+        assert "120" not in text
+        assert "timed out after" not in text
+        assert is_outage(ei.value) is True
+    finally:
+        p.close()
+        for stream in opened:
+            with contextlib.suppress(Exception):
+                stream.close()
+        listener.close()
+        thread.join(timeout=1.0)
+        for conn in accepted:
+            conn.close()

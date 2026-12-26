@@ -24,6 +24,7 @@ import httpx
 from sanctum_cli import web
 from sanctum_cli.providers.base import (
     ENDED_EARLY,
+    HEALTH_TIMEOUT_S,
     Capability,
     ChatOpts,
     HealthSnapshot,
@@ -31,6 +32,7 @@ from sanctum_cli.providers.base import (
     Provider,
     Usage,
     connect_timeout,
+    no_connection,
     without_the_key,
 )
 
@@ -43,7 +45,17 @@ if TYPE_CHECKING:
 # Prices of Claude Opus 5.6 per 1M tokens (USD).
 INPUT_USD_PER_M = Decimal("4.00")
 OUTPUT_USD_PER_M = Decimal("20.00")
-HEALTH_TIMEOUT_S = 5.0
+HEALTH_RETRY_WAIT_S = 1.0
+
+
+def _busy_status(exc: BaseException) -> int | None:
+    """HTTP status when Anthropic is temporarily busy (429 or 5xx), else None."""
+    status = getattr(exc, "status_code", None)
+    if not isinstance(status, int):
+        status = getattr(getattr(exc, "response", None), "status_code", None)
+    if isinstance(status, int) and (status == 429 or 500 <= status < 600):
+        return status
+    return None
 
 
 class ClaudeProvider(Provider):
@@ -53,12 +65,14 @@ class ClaudeProvider(Provider):
     def __init__(self, cfg: ClaudeProviderConfig, api_key: str | None) -> None:
         self._cfg = cfg
         self._api_key = api_key
+        self._attempt_started: float | None = None
         seconds, connect = float(cfg.timeout_s), connect_timeout(cfg.timeout_s)
         # Before the SDK: with an address that nobody can read, a client that is half there writes a
         # second error to the screen when Python throws it away.
         self._http = httpx.Client(
             base_url=cfg.endpoint,
             timeout=httpx.Timeout(seconds, connect=connect),
+            event_hooks={"request": [self._note_attempt]},
             **web.way(cfg.endpoint),
         )
         if cfg.via == "direct":
@@ -74,11 +88,16 @@ class ClaudeProvider(Provider):
                 timeout=Timeout(seconds, connect=connect),
                 max_retries=cfg.max_retries,
                 http_client=DefaultHttpxClient(
-                    **web.way(cfg.endpoint, httpx2.create_ssl_context())
+                    event_hooks={"request": [self._note_attempt]},
+                    **web.way(cfg.endpoint, httpx2.create_ssl_context()),
                 ),
             )
         else:
             self._sdk = None
+
+    def _note_attempt(self, _request: Any) -> None:
+        """Record when an HTTP attempt starts so connect timeouts stay distinct from read limits."""
+        self._attempt_started = time.monotonic()
 
     # ─── chat ──────────────────────────────────────────────────────
 
@@ -104,24 +123,39 @@ class ClaudeProvider(Provider):
         if opts.temperature is not None:
             extra["temperature"] = opts.temperature
 
-        if opts.stream:
-            with self._sdk.messages.stream(
+        self._attempt_started = None
+        started = time.monotonic()
+        got_chunk = False
+        try:
+            if opts.stream:
+                with self._sdk.messages.stream(
+                    model=self._cfg.model,
+                    messages=anth_msgs,
+                    max_tokens=max_tokens,
+                    **extra,
+                ) as stream:
+                    for chunk in stream.text_stream:
+                        got_chunk = True
+                        yield chunk
+                    self.stop_reason = stream.get_final_message().stop_reason
+                return
+
+            response = self._sdk.messages.create(
                 model=self._cfg.model,
                 messages=anth_msgs,
                 max_tokens=max_tokens,
+                timeout=self._sdk.timeout,  # else the SDK refuses a long answer when it is its own default
                 **extra,
-            ) as stream:
-                yield from stream.text_stream
-                self.stop_reason = stream.get_final_message().stop_reason
-            return
-
-        response = self._sdk.messages.create(
-            model=self._cfg.model,
-            messages=anth_msgs,
-            max_tokens=max_tokens,
-            timeout=self._sdk.timeout,  # else the SDK refuses a long answer when it is its own default
-            **extra,
-        )
+            )
+        except Exception as exc:
+            elapsed = time.monotonic() - (self._attempt_started or started)
+            if not got_chunk and (
+                err := no_connection(
+                    exc, "Claude", elapsed=elapsed, timeout_s=float(self._cfg.timeout_s)
+                )
+            ):
+                raise err from exc
+            raise
         self.stop_reason = response.stop_reason
         for block in response.content:
             if block.type == "text":
@@ -137,7 +171,17 @@ class ClaudeProvider(Provider):
         }
         if opts.temperature is not None:
             body["temperature"] = opts.temperature
-        response = self._http.post("/v1/chat/completions", json=body)
+        self._attempt_started = None
+        started = time.monotonic()
+        try:
+            response = self._http.post("/v1/chat/completions", json=body)
+        except Exception as exc:
+            elapsed = time.monotonic() - (self._attempt_started or started)
+            if err := no_connection(
+                exc, "Claude", elapsed=elapsed, timeout_s=float(self._cfg.timeout_s)
+            ):
+                raise err from exc
+            raise
         response.raise_for_status()
         data = response.json()
         choices = data.get("choices") or []
@@ -159,9 +203,16 @@ class ClaudeProvider(Provider):
         # Prefer a cheap GET /v1/models: it returns instantly without spending a
         # model inference on every health check. Fall back to a one-token chat for
         # proxies that lack it.
+        self._attempt_started = None
+        started = time.monotonic()
         try:
             t0 = time.perf_counter_ns()
-            r = self._http.get("/v1/models", timeout=HEALTH_TIMEOUT_S)
+            r = self._http.get(
+                "/v1/models",
+                timeout=httpx.Timeout(
+                    HEALTH_TIMEOUT_S, connect=connect_timeout(HEALTH_TIMEOUT_S)
+                ),
+            )
             latency_ms = (time.perf_counter_ns() - t0) // 1_000_000
             if r.status_code == 200:
                 return HealthSnapshot(
@@ -176,12 +227,20 @@ class ClaudeProvider(Provider):
                 )
             # 404 → proxy has no /v1/models; fall through to the chat probe.
         except Exception as exc:
+            elapsed = time.monotonic() - (self._attempt_started or started)
+            err = no_connection(exc, "Claude", elapsed=elapsed, timeout_s=HEALTH_TIMEOUT_S)
             return HealthSnapshot(
-                ok=False, latency_ms=None, quota_remaining=None, detail=str(exc)[:160]
+                ok=False,
+                latency_ms=None,
+                quota_remaining=None,
+                detail=str(err) if err else str(exc)[:160],
             )
 
         # Fallback: a one-token chat completion. Slower (may load the routed
         # model), so allow more headroom than the /v1/models probe.
+        fallback_timeout = max(HEALTH_TIMEOUT_S, 20.0)
+        self._attempt_started = None
+        started = time.monotonic()
         try:
             t0 = time.perf_counter_ns()
             r = self._http.post(
@@ -191,7 +250,9 @@ class ClaudeProvider(Provider):
                     "messages": [{"role": "user", "content": "."}],
                     "max_tokens": 1,
                 },
-                timeout=max(HEALTH_TIMEOUT_S, 20.0),
+                timeout=httpx.Timeout(
+                    fallback_timeout, connect=connect_timeout(fallback_timeout)
+                ),
             )
             latency_ms = (time.perf_counter_ns() - t0) // 1_000_000
             if r.status_code == 200:
@@ -205,41 +266,67 @@ class ClaudeProvider(Provider):
                 detail=f"proxy returned HTTP {r.status_code}",
             )
         except Exception as exc:
+            elapsed = time.monotonic() - (self._attempt_started or started)
+            err = no_connection(exc, "Claude", elapsed=elapsed, timeout_s=fallback_timeout)
             return HealthSnapshot(
-                ok=False, latency_ms=None, quota_remaining=None, detail=str(exc)[:160]
+                ok=False,
+                latency_ms=None,
+                quota_remaining=None,
+                detail=str(err) if err else str(exc)[:160],
             )
 
     def _health_direct(self) -> HealthSnapshot:
         """Ask for the model that ``chat`` uses: a good key is not enough when that one is gone."""
-        from anthropic import NotFoundError
+        from anthropic import NotFoundError, Timeout
 
-        try:
-            t0 = time.perf_counter_ns()
-            # Its own limit, else `doctor` waits here as long as for an answer, 3 times.
-            sdk = self._sdk.with_options(timeout=HEALTH_TIMEOUT_S, max_retries=0)
-            model = sdk.models.retrieve(self._cfg.model)
-            latency_ms = (time.perf_counter_ns() - t0) // 1_000_000
-            retired = getattr(model, "lifecycle", None) == "retired"
-            return HealthSnapshot(
-                ok=not retired,
-                latency_ms=int(latency_ms),
-                quota_remaining=None,
-                detail=f"Anthropic retired the model {self._cfg.model}" if retired else None,
-            )
-        except NotFoundError:
-            return HealthSnapshot(
-                ok=False,
-                latency_ms=None,
-                quota_remaining=None,
-                detail=f"Anthropic has no model {self._cfg.model}",
-            )
-        except Exception as exc:
-            return HealthSnapshot(
-                ok=False,
-                latency_ms=None,
-                quota_remaining=None,
-                detail=without_the_key(str(exc), self._api_key)[:160],
-            )
+        # Manual 1-second retry on 429/5xx: SDK retries obey retry-after and can wait a minute.
+        sdk = self._sdk.with_options(
+            timeout=Timeout(HEALTH_TIMEOUT_S, connect=connect_timeout(HEALTH_TIMEOUT_S)),
+            max_retries=0,
+        )
+        for attempt in range(2):
+            self._attempt_started = None
+            started = time.monotonic()
+            try:
+                t0 = time.perf_counter_ns()
+                model = sdk.models.retrieve(self._cfg.model)
+                latency_ms = (time.perf_counter_ns() - t0) // 1_000_000
+                retired = getattr(model, "lifecycle", None) == "retired"
+                return HealthSnapshot(
+                    ok=not retired,
+                    latency_ms=int(latency_ms),
+                    quota_remaining=None,
+                    detail=f"Anthropic retired the model {self._cfg.model}" if retired else None,
+                )
+            except NotFoundError:
+                return HealthSnapshot(
+                    ok=False,
+                    latency_ms=None,
+                    quota_remaining=None,
+                    detail=f"Anthropic has no model {self._cfg.model}",
+                )
+            except Exception as exc:
+                status = _busy_status(exc)
+                if status is not None:
+                    if attempt == 0:
+                        time.sleep(HEALTH_RETRY_WAIT_S)
+                        continue
+                    return HealthSnapshot(
+                        ok=False,
+                        latency_ms=None,
+                        quota_remaining=None,
+                        detail=f"Claude is busy at the moment (HTTP {status})",
+                    )
+                elapsed = time.monotonic() - (self._attempt_started or started)
+                err = no_connection(exc, "Claude", elapsed=elapsed, timeout_s=HEALTH_TIMEOUT_S)
+                detail = str(err) if err else without_the_key(str(exc), self._api_key)[:160]
+                return HealthSnapshot(
+                    ok=False,
+                    latency_ms=None,
+                    quota_remaining=None,
+                    detail=detail,
+                )
+        raise AssertionError("unreachable")  # pragma: no cover
 
     # ─── cost ──────────────────────────────────────────────────────
 
@@ -254,7 +341,7 @@ class ClaudeProvider(Provider):
 
 
 # Re-export for tests that imported the constants
-__all__ = ["INPUT_USD_PER_M", "OUTPUT_USD_PER_M", "ClaudeProvider"]
+__all__ = ["HEALTH_TIMEOUT_S", "INPUT_USD_PER_M", "OUTPUT_USD_PER_M", "ClaudeProvider"]
 
 
 # Reference to keep linters from removing the json import once we add streaming
