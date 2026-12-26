@@ -244,7 +244,10 @@ def _download_and_verify_bundle(
         zip_path = tmp_dir / "sanctum-dragon-guest.zip"
         with (
             httpx.Client(
-                timeout=300.0, follow_redirects=True, transport=transport, **web.way(url)
+                timeout=httpx.Timeout(300.0, connect=10.0),
+                follow_redirects=True,
+                transport=transport,
+                **web.way(url),
             ) as client,
             client.stream("GET", url) as resp,
         ):

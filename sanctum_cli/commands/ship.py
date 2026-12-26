@@ -22,6 +22,7 @@ the conservative side for the two gates that need future work:
 from __future__ import annotations
 
 import shlex
+import ssl
 import subprocess
 import urllib.error
 from dataclasses import dataclass
@@ -160,7 +161,9 @@ def _docs_resolves(url: str) -> bool:
     if not url.startswith(("http://", "https://")):
         return Path(url).is_file()
     try:
-        answer = httpx.head(url, timeout=2.0, follow_redirects=True, **web.way(url))
+        # The certificates of Python: with Homebrew, they include those of a company.
+        known = ssl.create_default_context()
+        answer = httpx.head(url, timeout=2.0, follow_redirects=True, **web.way(url, known))
     except (httpx.HTTPError, httpx.InvalidURL, OSError, ValueError):
         return False
     return answer.status_code < 400

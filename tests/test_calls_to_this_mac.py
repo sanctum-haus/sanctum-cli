@@ -68,7 +68,8 @@ class _Handler(http.server.BaseHTTPRequestHandler):
     def answer(self) -> None:
         self.server.asked.append(self.requestline)  # type: ignore[attr-defined]
         self.rfile.read(int(self.headers.get("Content-Length") or 0))
-        self.send_response(200)
+        self.send_response(302 if self.path == "/moved" else 200)
+        self.send_header("Location", INTERNET)
         self.send_header("Content-Length", "2")
         self.end_headers()
         if self.command != "HEAD":
@@ -137,6 +138,11 @@ def router(url: str) -> object:
     client.port = httpx.URL(url).port
     with patch("pynetgear.router.sleep"):  # between its tries
         return client.login()
+
+
+def tailscale(url: str) -> object:
+    with patch.object(tailnet, "_API", url):
+        return tailnet._tailscale("GET", "devices", seconds=5)
 
 
 def leave_the_hive() -> object:
@@ -208,6 +214,7 @@ CALLS: dict[str, Callable[[str], object]] = {
     ),
     "cluster": tb5_autodock.probe_cluster_endpoint,
     "tracker": lambda url: tracker.HttpTrackerTransport(url)._client.get(url),
+    "Tailscale": tailscale,
 }
 
 
@@ -225,6 +232,45 @@ def test_a_call_to_the_internet_still_goes_through_the_proxy(proxy_asked: list[s
     with web.urlopen(INTERNET, timeout=5) as answer:
         assert answer.read() == b"{}"
     assert proxy_asked == [f"GET {INTERNET} HTTP/1.1"] * 2
+
+
+ASKS: list[Callable[[], object]] = [
+    lambda: httpx.get(INTERNET, **web.way(INTERNET)),
+    lambda: chat(claude(INTERNET, "direct")),
+]
+
+
+@pytest.mark.parametrize("ask", ASKS, ids=["httpx", "httpx2"])
+@pytest.mark.parametrize(
+    "shell",
+    [
+        {"no_proxy": "localhost,[::1]"},
+        {"no_proxy": "::1/128,fe80::/10"},
+        {"all_proxy": "socks4://127.0.0.1:9"},
+    ],
+)
+def test_what_httpx_cannot_read_in_the_shell_stops_no_call(
+    shell: dict[str, str], ask: Callable[[], object], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """urllib and curl can."""
+    with web_server() as (address, asked):
+        monkeypatch.setenv("http_proxy", address.removeprefix("http://"))
+        for name, value in shell.items():
+            monkeypatch.setenv(name, value)
+        with contextlib.suppress(TypeError, AttributeError):  # "{}" is no answer of a model
+            ask()
+    assert asked and all(INTERNET in line for line in asked)
+
+
+def test_after_a_redirect_the_new_address_counts(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A download can begin at an exception of the user and come from somewhere else."""
+    monkeypatch.setattr(web, "this_mac", lambda _url: False)
+    with web_server() as (start, _), web_server() as (address, asked):
+        monkeypatch.setenv("http_proxy", address)
+        monkeypatch.setenv("no_proxy", "127.0.0.1")
+        url = f"{start}/moved"
+        assert httpx.get(url, follow_redirects=True, **web.way(url)).text == "{}"
+    assert asked == [f"GET {INTERNET} HTTP/1.1"]
 
 
 @pytest.mark.parametrize("url", [INTERNET, "https://localhost:1337"])
@@ -324,15 +370,15 @@ def test_the_sdk_keeps_the_certificates_that_it_knows(
     assert asked
 
 
-def test_tailscale_gets_the_certificates_of_python(
-    certificate: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("name", ["Tailscale", "ship"])
+def test_these_calls_get_the_certificates_of_python(
+    name: str, certificate: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Homebrew adds those of a company to them. httpx has a list of its own."""
     theirs = ssl.create_default_context(cafile=str(certificate))
     monkeypatch.setattr(ssl, "create_default_context", lambda: theirs)
     with web_server(certificate) as (address, asked):
-        monkeypatch.setattr(tailnet, "_API", address)
-        tailnet._tailscale("GET", "devices", seconds=5)
+        CALLS[name](address)
     assert asked
 
 
@@ -369,30 +415,49 @@ def test_what_is_outside(url: str, outside: bool) -> None:
 
 
 @pytest.mark.parametrize(
-    ("url", "outside"),
+    ("url", "through"),
     [
-        ("http://home.lan:8123", False),
-        ("http://192.168.1.50:8123", False),
+        ("http://home.lan:8123/", False),
+        ("http://192.168.1.50:8123/", False),
         ("http://printer/", False),
-        ("https://api.example", True),
-        ("", True),
+        ("http://api.example/", True),
+        ("http://10.1.2.3/", True),
     ],
 )
-@pytest.mark.parametrize("where", ["shell", "macOS", "macOS, no proxy"])
+@pytest.mark.parametrize(
+    "exceptions",
+    [
+        ".lan, 192.168.1.50, printer",
+        "*.LAN, 192.168.0.0/16, printer",
+        "::1/128, *.lan, 192.168.1.0/24, 10.0.0.0/99, printer",  # httpx cannot read the first one
+        ["*.lan", "192.168/16"],  # in the settings of macOS, where a name without a dot counts too
+    ],
+)
 def test_an_exception_of_the_user_counts(
-    where: str, url: str, outside: bool, monkeypatch: pytest.MonkeyPatch
+    exceptions: str | list[str], url: str, through: bool, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """httpx reads those of the shell, and not the list in the settings of macOS."""
-    proxies = {"http": "http://proxy.example:8080", "https": "http://proxy.example:8080"}
-    if where == "shell":
-        for name, address in proxies.items():
-            monkeypatch.setenv(f"{name}_proxy", address)
-        monkeypatch.setenv("no_proxy", ".lan, 192.168.1.50, printer")
-    settings = {"exclude_simple": True, "exceptions": ["*.lan", "192.168/16"]}
+    with web_server() as (address, asked):
+        if isinstance(exceptions, str):
+            monkeypatch.setenv("http_proxy", address)
+            monkeypatch.setenv("no_proxy", exceptions)
+        else:
+            settings = {"exclude_simple": True, "exceptions": exceptions}
+            monkeypatch.setattr(urllib.request, "_get_proxy_settings", lambda: settings)
+            monkeypatch.setattr(
+                urllib.request, "getproxies_macosx_sysconf", lambda: {"http": address}
+            )
+        with contextlib.suppress(httpx.TransportError):  # nobody is there
+            httpx.get(url, timeout=1, **web.way(url))
+        with contextlib.suppress(OSError):
+            web.urlopen(url, timeout=1).close()
+    assert asked == [f"GET {url} HTTP/1.1"] * (2 if through else 0)
+
+
+def test_an_exception_without_a_proxy_changes_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    """httpx reads more than the proxy in the shell, for example a certificate."""
+    settings = {"exclude_simple": True, "exceptions": ["*.lan"]}
     monkeypatch.setattr(urllib.request, "_get_proxy_settings", lambda: settings)
-    if where == "macOS":
-        monkeypatch.setattr(urllib.request, "getproxies_macosx_sysconf", lambda: proxies)
-    assert web.outside(url) is (outside or where == "macOS, no proxy")
+    assert web.way("http://home.lan") == {"verify": True}
 
 
 HTTPX = {
@@ -422,17 +487,18 @@ def test_each_call_says_which_way_it_goes() -> None:
     silent, others, direct = [], set(), set()
     for path in sorted(root.rglob("*.py")):
         name = path.relative_to(root).as_posix()
+        decides = name == "web.py"
         for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
             if isinstance(node, ast.ImportFrom):
                 assert node.module not in ("httpx", "requests", "urllib.request"), name
             if not isinstance(node, ast.Call):
                 continue
             called = ast.unparse(node.func)
-            if called in HTTPX and not says_which_way(node):
+            if called in HTTPX and not says_which_way(node) and not decides:
                 silent.append(f"{name}:{node.lineno} {called}")
             if called != "web.urlopen" and any(f".{called}".endswith(f".{x}") for x in OTHERS):
                 others.add(name)
-            if any(word.arg == "direct" for word in node.keywords):
+            if any(word.arg == "direct" for word in node.keywords) and not decides:
                 direct.add(name)
     assert silent == []
     assert others == KNOWN

@@ -31,6 +31,7 @@ import time
 import urllib.parse
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Any
+from xml.parsers.expat import ExpatError
 
 import httpx
 import typer
@@ -144,6 +145,10 @@ CORE_LAUNCHAGENTS: tuple[tuple[str, str], ...] = (
 # again. It could also freeze or kill a virtual machine of the user.
 RETIRED_LAUNCHAGENTS = ("haus.sanctum.pressure-valve",)
 RETIRED_PROGRAMS = ("sanctum-pressure-valve",)
+
+# The first 2 call nobody. The CLI looks at the settings of macOS itself (web.py), and with a variable such
+# as NO_PROXY in its environment, Python would no longer see the proxy that stands there.
+WITHOUT_PROXY_EXCEPTIONS = ("sanctum-presidio", "sanctum-mlx", "sanctum")
 
 
 def sanctum_root() -> Path:
@@ -358,7 +363,10 @@ def download_and_install_rust_suite(
         tar_path = Path(td) / "sanctum-rust-suite-arm64.tar.gz"
         with (
             httpx.Client(
-                timeout=600.0, follow_redirects=True, transport=transport, **web.way(url)
+                timeout=httpx.Timeout(600.0, connect=10.0),
+                follow_redirects=True,
+                transport=transport,
+                **web.way(url),
             ) as client,
             client.stream("GET", url) as resp,
         ):
@@ -982,7 +990,10 @@ def _download_pinned(
     url = f"https://huggingface.co/{model.repo}/resolve/{model.revision}/{file.name}"
     with (
         httpx.Client(
-            timeout=600.0, follow_redirects=True, transport=transport, **web.way(url)
+            timeout=httpx.Timeout(600.0, connect=10.0),
+            follow_redirects=True,
+            transport=transport,
+            **web.way(url),
         ) as client,
         client.stream("GET", url) as resp,
     ):
@@ -1236,6 +1247,13 @@ def ensure_hub_instance_yaml(instance_path: Path) -> None:
     instance_path.write_text(yaml.safe_dump(doc, sort_keys=False), encoding="utf-8")
 
 
+def _with_proxy_exceptions(program: str, env: dict[str, str]) -> dict[str, str]:
+    """The environment of a job, with the addresses that never go through a proxy."""
+    if Path(program).name in WITHOUT_PROXY_EXCEPTIONS or {"NO_PROXY", "no_proxy"} & set(env):
+        return env
+    return {**env, "NO_PROXY": web.NEVER_THROUGH_A_PROXY}
+
+
 def build_launchagent_specs(
     *,
     home: Path,
@@ -1327,7 +1345,7 @@ def build_launchagent_specs(
         doc: dict[str, Any] = {
             "Label": label,
             "ProgramArguments": args,
-            "EnvironmentVariables": env or base_env,
+            "EnvironmentVariables": _with_proxy_exceptions(args[0], env or base_env),
             "RunAtLoad": True,
             "ProcessType": "Standard",
             "StandardOutPath": lf,
@@ -1574,6 +1592,44 @@ def load_job(plist_path: Path, label: str) -> bool:
     return True
 
 
+def _read_job(path: Path) -> dict[str, Any]:
+    """What the file of a job says. Empty when there is none, or nobody can read it."""
+    try:
+        spec = plistlib.loads(path.read_bytes())
+    except (OSError, ValueError, ExpatError):
+        return {}
+    return spec if isinstance(spec, dict) else {}
+
+
+def let_services_ask_directly() -> list[str]:
+    """Give the jobs of an older install the exceptions too. Returns the ones that run again with them.
+
+    Only an install writes the files of the jobs. A job that does not run stays away: only its file
+    changes.
+    """
+    if not has_daily_upkeep():
+        return []
+    agents_dir, again = Path.home() / "Library" / "LaunchAgents", []
+    for label, _ in CORE_LAUNCHAGENTS:
+        path = agents_dir / f"{label}.plist"
+        match _read_job(path):
+            case {"ProgramArguments": [str(program), *_], "EnvironmentVariables": dict(old)} as spec:
+                new = _with_proxy_exceptions(program, old)
+            case _:
+                continue  # it is not there, or somebody else wrote it
+        if new == old:
+            continue
+        whole = path.with_suffix(".plist.new")
+        try:
+            whole.write_bytes(plistlib.dumps({**spec, "EnvironmentVariables": new}))
+            whole.replace(path)
+        except OSError:  # the disk is full
+            continue
+        if _launchctl("print", f"gui/{os.getuid()}/{label}") == 0 and load_job(path, label):
+            again.append(label)
+    return again
+
+
 def _force_flow_ha_env() -> dict[str, str]:
     """What Force Flow needs to send its alerts through the Home Assistant that was paired."""
     from sanctum_cli.devices import ha_green
@@ -1598,9 +1654,7 @@ def refresh_force_flow_agent(*, only_if_new: bool = False) -> bool:
     agents_dir = Path.home() / "Library" / "LaunchAgents"
     if not is_rust_suite_installed() or is_operator_haus() or is_fleet_satellite_or_pinned():
         return False
-    try:
-        spec = plistlib.loads((agents_dir / f"{label}.plist").read_bytes())
-    except (OSError, plistlib.InvalidFileException, ValueError):
+    if not (spec := _read_job(agents_dir / f"{label}.plist")):
         return False
     old = spec.get("EnvironmentVariables") or {}
     kept = {name: value for name, value in old.items() if not name.startswith("FORCE_FLOW_HA_")}
@@ -2681,6 +2735,7 @@ def haus_heartbeat() -> None:
     problems: list[str] = []
     if has_daily_upkeep():
         _forget_old_stops()
+        let_services_ask_directly()
         name_every_seat()
         problems = upkeep.run(
             sanctum_root(),

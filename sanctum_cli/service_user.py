@@ -339,6 +339,7 @@ def materialize_assets(op_home: Path | None = None) -> Path:
         "haus.sanctum.memory-vault.plist",
     ):
         text = _package_asset(name).replace("@OPERATOR_HOME@", str(home))
+        text = text.replace("@NEVER_THROUGH_A_PROXY@", web.NEVER_THROUGH_A_PROXY)
         (dest / name).write_text(text, encoding="utf-8")
     return dest
 

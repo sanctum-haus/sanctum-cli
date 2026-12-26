@@ -88,11 +88,12 @@ def render_speed(console: Console, report: SpeedReport) -> None:
     console.print("[bold]Throughput doctor[/] — honest numbers, not the headline figure")
     console.print()
 
-    if report.multi_gbps is None and report.single_gbps is None:
-        console.print(
-            "[dim]Live download not run (audit-only). "
-            "Showing the path ceiling and interpretation.[/]"
-        )
+    no_number = report.multi_gbps is None and report.single_gbps is None
+    if no_number:
+        ran = "Live download not run (audit-only)."
+        if report.test_inconclusive:
+            ran = "The live download got no answer."
+        console.print(f"[dim]{ran} Showing the path ceiling and interpretation.[/]")
     else:
         measured = Table(show_header=True, header_style="bold", title="Measured (side by side)")
         measured.add_column("test")
@@ -117,7 +118,7 @@ def render_speed(console: Console, report: SpeedReport) -> None:
     console.print(f"[bold]On Wi-Fi:[/] {on_wifi}")
     console.print(f"[bold]Bottleneck:[/] {escape(report.bottleneck)}")
     console.print(f"[bold]Ceiling:[/] {_gbps(report.ceiling_gbps)}")
-    if report.test_inconclusive:
+    if report.test_inconclusive and not no_number:
         console.print(
             "[yellow]Live test was inconclusive (endpoint-limited) — number is a floor.[/]"
         )

@@ -215,7 +215,9 @@ class ClaudeProvider(Provider):
 
         try:
             t0 = time.perf_counter_ns()
-            model = self._sdk.models.retrieve(self._cfg.model)
+            # Its own limit, else `doctor` waits here as long as for an answer, 3 times.
+            sdk = self._sdk.with_options(timeout=HEALTH_TIMEOUT_S, max_retries=0)
+            model = sdk.models.retrieve(self._cfg.model)
             latency_ms = (time.perf_counter_ns() - t0) // 1_000_000
             retired = getattr(model, "lifecycle", None) == "retired"
             return HealthSnapshot(

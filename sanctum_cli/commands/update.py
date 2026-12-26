@@ -141,6 +141,7 @@ def _update_parts(*, dry_run: bool, skip_self_test: bool, cli_only: bool) -> Non
             console.print(f"  [red]{r_msg}[/]")
             extra_failed = True
         if not dry_run and haus_cmd.has_daily_upkeep():
+            haus_cmd.let_services_ask_directly()
             # Only an install writes the files of the jobs. This one also depends on the pairing.
             haus_cmd.refresh_force_flow_agent(only_if_new=True)
             haus_cmd.name_every_seat()

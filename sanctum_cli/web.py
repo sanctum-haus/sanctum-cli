@@ -9,13 +9,25 @@ from __future__ import annotations
 
 import ipaddress
 import socket
+import ssl
+import sys
 import urllib.request
-from functools import cache, partial
-from typing import TYPE_CHECKING, Any
+from functools import cache
+from importlib import import_module
+from typing import Any
 from urllib.parse import urlsplit
 
-if TYPE_CHECKING:
-    import ssl
+#: The value of ``NO_PROXY`` for a program that cannot ask this module. The services of the suite take the
+#: proxy from the settings of macOS, but not the exceptions that stand there. So here are this Mac, the
+#: devices in the same network, and the private network of Tailscale.
+NEVER_THROUGH_A_PROXY = ",".join(
+    (
+        "localhost,local,ts.net,127.0.0.0/8,::1",
+        "10.0.0.0/8,172.16.0.0/12,192.168.0.0/16",  # ip-allow: the ranges for a network at home, no host
+        "169.254.0.0/16,fe80::/10,fc00::/7",
+        "100.64.0.0/10",  # ip-allow: the range of Tailscale, no host
+    )
+)
 
 
 def _host(url: str) -> str:
@@ -47,10 +59,24 @@ def this_mac(url: str) -> bool:
     return number.is_loopback or number.is_unspecified
 
 
+def _in_range(entry: str, number: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    try:
+        return number in ipaddress.ip_network(entry, strict=False)
+    except ValueError:
+        return False
+
+
 def _an_exception(host: str) -> bool:
-    """Does the user keep ``host`` from the proxy? httpx reads ``NO_PROXY``, but not the list in the
-    settings of macOS."""
-    return bool(host and urllib.request.getproxies() and urllib.request.proxy_bypass(host))
+    """Does the user keep ``host`` from the proxy? httpx reads the names in ``NO_PROXY`` itself, and looks
+    again after a redirect. It knows no range of addresses, no ``*.lan``, and no settings of macOS."""
+    shell = urllib.request.getproxies_environment()
+    if not shell:
+        return bool(host and urllib.request.getproxies() and urllib.request.proxy_bypass(host))
+    entries = [entry.strip().lower() for entry in shell.get("no", "").split(",")]
+    number = _number(host)
+    if number is None:
+        return any(host.endswith(entry[1:]) for entry in entries if entry.startswith("*."))
+    return any(_in_range(entry, number) for entry in entries if "/" in entry)
 
 
 def outside(url: str) -> bool:
@@ -61,58 +87,102 @@ def outside(url: str) -> bool:
     return not near and not this_mac(url) and not _an_exception(host)
 
 
-class _Stream:
-    """A connection where a step without a time limit gets one. A step that names None keeps it."""
+class _Line:
+    """The connection to a SOCKS proxy. The first ``answers`` have to come within ``limit``."""
 
-    def __init__(self, stream: Any, limit: float | None) -> None:
-        self._stream = stream
-        self.read = partial(stream.read, timeout=limit)
-        self.write = partial(stream.write, timeout=limit)
+    def __init__(self, stream: Any, limit: float | None, answers: int) -> None:
+        self._stream, self._limit, self._answers = stream, limit, answers
+
+    def read(self, max_bytes: int, timeout: float | None = None) -> Any:
+        if self._answers:
+            self._answers, timeout = self._answers - 1, self._limit
+        return self._stream.read(max_bytes, timeout)
+
+    def write(self, buffer: bytes, timeout: float | None = None) -> None:
+        self._stream.write(buffer, self._limit if self._answers else timeout)
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self._stream, name)
 
 
 @cache
-def _limit_the_talk_with_a_socks_proxy() -> None:
-    """httpcore 1 names no time limit in its first words to a SOCKS proxy. `ssh -D` takes a call also
-    when its other end is gone, and then says nothing. So these words get the limit to connect."""
+def _mind_the_socks_proxy(name: str) -> None:
+    """`ssh -D` takes a call also when its other end is gone, and then says nothing. httpcore 1 waits for
+    ever there, httpcore 2 as long as for an answer. So the first words get the limit to connect. When
+    they go wrong, the error is one of socksio, and httpx does not know that one."""
     try:
-        import httpcore
-    except ImportError:  # a newer httpx stands on httpcore 2, which names one
+        import socksio
+
+        core: Any = import_module(name)
+    except ImportError:  # a newer httpx can stand on something else
         return
 
-    class Backend(httpcore.SyncBackend):
+    class Backend(core.SyncBackend):  # type: ignore[misc]
+        answers = 2
+
         def connect_tcp(
-            self,
-            host: str,
-            port: int,
-            timeout: float | None = None,
-            local_address: str | None = None,
-            socket_options: Any = None,
+            self, host: str, port: int, timeout: float | None = None, **rest: Any
         ) -> Any:
-            stream = super().connect_tcp(host, port, timeout, local_address, socket_options)
-            return _Stream(stream, timeout)
+            stream = super().connect_tcp(host, port, timeout, **rest)
+            return _Line(stream, timeout, self.answers)
 
-    class SOCKSProxy(httpcore.SOCKSProxy):
+    class SOCKSProxy(core.SOCKSProxy):  # type: ignore[misc]
         def __init__(self, *args: Any, **rest: Any) -> None:
-            super().__init__(*args, **{"network_backend": Backend(), **rest})
+            backend = Backend()
+            backend.answers = 3 if rest.get("proxy_auth") else 2
+            super().__init__(*args, **{"network_backend": backend, **rest})
 
-    httpcore.SOCKSProxy = SOCKSProxy  # type: ignore[misc]
+        def handle_request(self, request: Any) -> Any:
+            try:
+                return super().handle_request(request)
+            except socksio.SOCKSError as exc:
+                raise core.ProxyError(f"The SOCKS proxy does not speak SOCKS: {exc}") from exc
+
+    core.SOCKSProxy = SOCKSProxy
+
+
+def _httpx_reads_the_shell() -> bool:
+    """It stops at ``NO_PROXY=::1/128``, and at a proxy of a kind that it does not know."""
+    if not urllib.request.getproxies():
+        return True
+    import httpx
+
+    try:
+        httpx.Client(verify=ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)).close()
+    except (httpx.InvalidURL, ValueError):
+        return False
+    return True
+
+
+def _proxy_for(url: str) -> str | None:
+    """The one that urllib and curl take."""
+    if urllib.request.proxy_bypass(_host(url)):
+        return None
+    known = urllib.request.getproxies()
+    proxy = known.get(urlsplit(url).scheme) or known.get("all")
+    return proxy if proxy is None or "://" in proxy else f"http://{proxy}"
+
+
+def route(url: str, *, direct: bool = False) -> dict[str, Any]:
+    """`way` without the certificates, for an SDK that has its own."""
+    if direct or not outside(url):
+        return {"trust_env": False}
+    _mind_the_socks_proxy("httpcore")
+    if "httpx2" in sys.modules:  # the SDKs of the companies ask with it
+        _mind_the_socks_proxy("httpcore2")
+    return {} if _httpx_reads_the_shell() else {"trust_env": False, "proxy": _proxy_for(url)}
 
 
 def way(url: str, verify: ssl.SSLContext | bool = True, *, direct: bool = False) -> dict[str, Any]:
     """Each call with httpx takes ``**way(url)``. ``direct`` is for another computer that no proxy
     can reach, such as the router at home."""
-    if outside(url) and not direct:
-        _limit_the_talk_with_a_socks_proxy()
-        return {"verify": verify}
-    if url.lower().startswith("https:"):
+    found = route(url, direct=direct)
+    if found and url.lower().startswith("https:"):
         import httpx
 
         # Without trust_env, httpx forgets the certificates that the shell names. Here it reads them.
         verify = httpx.create_ssl_context(verify=verify)
-    return {"trust_env": False, "verify": verify}
+    return {**found, "verify": verify}
 
 
 def urlopen(

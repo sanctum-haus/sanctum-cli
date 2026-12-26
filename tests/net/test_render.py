@@ -104,6 +104,15 @@ def test_render_speed_escapes_probed_strings() -> None:
     assert "[red]x[/]" in out
 
 
+def test_render_speed_without_an_answer_says_so() -> None:
+    from rich.console import Console
+
+    con = Console(record=True, width=100)
+    render.render_speed(con, _speed(multi_gbps=None, single_gbps=None, test_inconclusive=True))
+    out = con.export_text()
+    assert "got no answer" in out and "audit" not in out and "floor" not in out
+
+
 def test_render_speed_no_test_shows_audit_only() -> None:
     from rich.console import Console
 

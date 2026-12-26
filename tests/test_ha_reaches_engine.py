@@ -146,7 +146,7 @@ def _force_flow_env(tmp_path: Path) -> dict[str, str]:
 def test_an_install_gives_force_flow_the_pairing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("SANCTUM_INSTANCE_FILE", str(tmp_path / "nothing.yaml"))
     plain = _force_flow_env(tmp_path)
-    assert set(plain) == {"HOME", "PATH"}
+    assert set(plain) == {"HOME", "PATH", "NO_PROXY"}
     _pair(monkeypatch, tmp_path, {"enabled": True, "url": "http://ha.example:8123", "phone": "mobile_app_ada"})
     assert _force_flow_env(tmp_path) == {
         **plain,
@@ -352,8 +352,10 @@ def test_a_job_of_another_lane_is_never_touched(
 
 def test_a_missing_or_broken_job_file_is_left_alone(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     plist, loads = _suite(tmp_path, monkeypatch, runs=True)
-    plist.write_text("not a plist")
-    assert haus_cmd.refresh_force_flow_agent() is False
+    for content in ("not a plist", "<?xml version='1.0'?><!-- a -- b --><plist><dict/></plist>"):
+        plist.write_text(content)
+        assert haus_cmd.refresh_force_flow_agent() is False
+        assert plist.read_text() == content
     plist.unlink()
     assert haus_cmd.refresh_force_flow_agent() is False
     assert loads == []
@@ -381,6 +383,7 @@ def test_an_update_gives_force_flow_the_pairing_of_an_older_version(
     before = plist.read_bytes()
     update("--dry-run")
     assert (plist.read_bytes(), loads) == (before, [])
+    monkeypatch.setattr(haus_cmd, "let_services_ask_directly", list)  # test_services_and_proxies.py
 
     address = {"HOME": "/h", "FORCE_FLOW_HA_URL": "http://ha.example:8123"}
     for _ in range(2):  # the second time nothing is new, so Force Flow goes on

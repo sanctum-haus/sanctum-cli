@@ -163,7 +163,8 @@ def test_health_asks_for_the_model_of_the_chat(model: str, asked: str) -> None:
     snap = p.health()
     assert snap.ok is True
     assert snap.latency_ms is not None
-    client.models.get.assert_called_once_with(model=asked)
+    limit = {"http_options": {"timeout": 5000}}
+    client.models.get.assert_called_once_with(model=asked, config=limit)
 
 
 def test_health_failure_carries_detail() -> None:

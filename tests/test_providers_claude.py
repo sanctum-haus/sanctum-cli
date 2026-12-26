@@ -34,6 +34,7 @@ def _cfg() -> ClaudeProviderConfig:
 
 
 def _make(client_mock: MagicMock) -> ClaudeProvider:
+    client_mock.with_options.return_value = client_mock
     with patch("anthropic.Anthropic", return_value=client_mock):
         return ClaudeProvider(_cfg(), api_key="sk-test")
 
@@ -103,6 +104,7 @@ def test_health_records_latency_on_success() -> None:
     snap = p.health()
     assert snap.ok is True
     client.models.retrieve.assert_called_once_with("claude-opus-4-7")  # the one that chat uses
+    client.with_options.assert_called_once_with(timeout=5.0, max_retries=0)
     assert snap.latency_ms is not None
     assert snap.latency_ms >= 0
 

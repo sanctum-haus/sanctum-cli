@@ -122,6 +122,18 @@ def test_classify_pppoe_rule_absent_when_not_indicated() -> None:
     assert "pppoe" not in text
 
 
+def test_classify_without_an_answer_says_no_number() -> None:
+    """Nothing is no floor."""
+    verdict, advice = speedtest.classify_throughput(
+        multi_gbps=None,
+        single_gbps=None,
+        ceiling_gbps=10.0,
+        on_wifi=False,
+        test_inconclusive=True,
+    )
+    assert "no number" in verdict and "floor" not in _advice_text(advice)
+
+
 def test_classify_inconclusive_says_floor_not_truth() -> None:
     verdict, advice = speedtest.classify_throughput(
         multi_gbps=0.4,

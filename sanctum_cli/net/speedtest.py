@@ -83,7 +83,13 @@ def classify_throughput(
 
     best = _best(multi_gbps, single_gbps)
 
-    if test_inconclusive:
+    if test_inconclusive and best is None:
+        verdict = "There is no number: the server of the speed test did not answer."
+        advice.append(
+            "Check your internet connection. The test goes past a proxy, because a proxy would "
+            "show its own speed. Where only a proxy reaches the internet, the test cannot run."
+        )
+    elif test_inconclusive:
         verdict = (
             "The live test was endpoint-limited, not network-limited — "
             "this number is a FLOOR, not the truth."

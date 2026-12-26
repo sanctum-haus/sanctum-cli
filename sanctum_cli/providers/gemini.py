@@ -81,7 +81,7 @@ class GeminiProvider(Provider):
             from google.genai import types as genai_types
 
             address, version = self._address(cfg)
-            way = {"trust_env": web.outside(address)}
+            way = web.route(address)
             self._client: Any = genai.Client(
                 vertexai=False,  # else GOOGLE_GENAI_USE_VERTEXAI in the shell changes the address
                 api_key=api_key,
@@ -349,7 +349,9 @@ class GeminiProvider(Provider):
         model = DIRECT_MODELS[0] if self._cfg.model in DIRECT_MODELS else self._cfg.model
         try:
             t0 = time.perf_counter_ns()
-            self._client.models.get(model=model)
+            # Its own limit, else `doctor` waits here as long as for an answer.
+            limit = {"timeout": int(HEALTH_TIMEOUT_S * 1000)}
+            self._client.models.get(model=model, config={"http_options": limit})
             latency_ms = (time.perf_counter_ns() - t0) // 1_000_000
             return HealthSnapshot(
                 ok=True, latency_ms=int(latency_ms), quota_remaining=None, detail=None

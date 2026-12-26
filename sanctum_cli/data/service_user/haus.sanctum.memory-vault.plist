@@ -8,6 +8,8 @@
     <string>@OPERATOR_HOME@</string>
     <key>PATH</key>
     <string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>
+    <key>NO_PROXY</key>
+    <string>@NEVER_THROUGH_A_PROXY@</string>
     <key>USER</key>
     <string>sanctum</string>
     <key>MEMORY_VAULT_DIR</key>

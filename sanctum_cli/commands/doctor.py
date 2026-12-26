@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import shutil
 import subprocess
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
 from typing import Annotated, Literal
 
@@ -31,7 +31,6 @@ err = Console(stderr=True)
 
 LAUNCHCTL_TIMEOUT_S = 5
 RESTIC_PROBE_TIMEOUT_S = 10
-PROVIDER_PROBE_TIMEOUT_S = 8
 
 Status = Literal["OPERATIONAL", "REPORTING", "DEGRADED", "FAILED", "UNKNOWN"]
 
@@ -280,7 +279,7 @@ def _probe_providers(cfg: config.Config) -> list[ProviderRow]:
     names = ("claude", "gemini", "mlx_local")
     rows: list[ProviderRow] = []
     with ThreadPoolExecutor(max_workers=len(names)) as pool:
-        futures = {}
+        futures = []
         for n in names:
             try:
                 p = make_provider(n, cfg.cli.providers)
@@ -295,9 +294,8 @@ def _probe_providers(cfg: config.Config) -> list[ProviderRow]:
                     )
                 )
                 continue
-            futures[pool.submit(_provider, n, p)] = n
-        for f in as_completed(futures, timeout=PROVIDER_PROBE_TIMEOUT_S * len(names)):
-            rows.append(f.result())
+            futures.append(pool.submit(_provider, n, p))
+        rows += [f.result() for f in futures]  # each health check has its own limit
     rows.sort(key=lambda r: r.name)
     return rows
 
