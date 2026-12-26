@@ -225,6 +225,12 @@ def test_a_call_to_the_internet_still_goes_through_the_proxy(proxy_asked: list[s
     assert proxy_asked == [f"GET {INTERNET} HTTP/1.1"] * 2
 
 
+@pytest.mark.parametrize("url", [INTERNET, "https://localhost:1337"])
+def test_the_certificates_of_the_caller_count(url: str) -> None:
+    theirs = ssl.create_default_context()
+    assert web.way(url, theirs)["verify"] is theirs
+
+
 ELSEWHERE = "http://192.0.2.7/"
 
 
@@ -348,6 +354,33 @@ def test_what_is_outside(url: str, outside: bool) -> None:
     assert web.way(url, direct=True)["trust_env"] is False
 
 
+@pytest.mark.parametrize(
+    ("url", "outside"),
+    [
+        ("http://home.lan:8123", False),
+        ("http://192.168.1.50:8123", False),
+        ("http://printer/", False),
+        ("https://api.example", True),
+        ("", True),
+    ],
+)
+@pytest.mark.parametrize("where", ["shell", "macOS", "macOS, no proxy"])
+def test_an_exception_of_the_user_counts(
+    where: str, url: str, outside: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """httpx reads those of the shell, and not the list in the settings of macOS."""
+    proxies = {"http": "http://proxy.example:8080", "https": "http://proxy.example:8080"}
+    if where == "shell":
+        for name, address in proxies.items():
+            monkeypatch.setenv(f"{name}_proxy", address)
+        monkeypatch.setenv("no_proxy", ".lan, 192.168.1.50, printer")
+    settings = {"exclude_simple": True, "exceptions": ["*.lan", "192.168/16"]}
+    monkeypatch.setattr(urllib.request, "_get_proxy_settings", lambda: settings)
+    if where == "macOS":
+        monkeypatch.setattr(urllib.request, "getproxies_macosx_sysconf", lambda: proxies)
+    assert web.outside(url) is (outside or where == "macOS, no proxy")
+
+
 HTTPX = {
     f"httpx.{verb}"
     for verb in (
@@ -360,6 +393,8 @@ KNOWN = {
     "commands/self_test.py", "control_plane.py", "devices/orbi.py", "net/system.py",
     "providers/claude.py", "providers/gemini.py", "web.py",
 }  # fmt: skip
+#: These go past a proxy to an address that can be another computer: the house's own, or the router.
+DIRECT = {"brain.py", "devices/orbi.py", "devices/sagemcom.py", "providers/mlx_local.py"}
 
 
 def says_which_way(call: ast.Call) -> bool:
@@ -370,7 +405,7 @@ def says_which_way(call: ast.Call) -> bool:
 
 def test_each_call_says_which_way_it_goes() -> None:
     root = Path(sanctum_cli.__file__).parent
-    silent, others = [], set()
+    silent, others, direct = [], set(), set()
     for path in sorted(root.rglob("*.py")):
         name = path.relative_to(root).as_posix()
         for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
@@ -383,5 +418,8 @@ def test_each_call_says_which_way_it_goes() -> None:
                 silent.append(f"{name}:{node.lineno} {called}")
             if called != "web.urlopen" and any(f".{called}".endswith(f".{x}") for x in OTHERS):
                 others.add(name)
+            if any(word.arg == "direct" for word in node.keywords):
+                direct.add(name)
     assert silent == []
     assert others == KNOWN
+    assert direct == DIRECT
