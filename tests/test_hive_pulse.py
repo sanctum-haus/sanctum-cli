@@ -191,6 +191,8 @@ def test_hive_join_seed_one_celebration_and_crest_open_guard(
     res_no_open = runner.invoke(app, ["hive", "join", "--no-open"])
     assert res_no_open.exit_code == 0, res_no_open.output
     assert "YOU ARE SEED #1" in res_no_open.output
+    # the Hive holds no name, so the first person must see where to say hello
+    assert "issues/new" in "".join(res_no_open.output.split())
     assert "First sovereign Mac outside the founder's house" in res_no_open.output
     assert opened == []
 
@@ -230,5 +232,7 @@ def test_hive_join_invite_token_header_and_403_handling(
 
     allowed = hive_pulse.join_hive(event="join", invite_token="SEED1-VALID", transport=transport)
     assert allowed["ok"] is True
+    said = CliRunner().invoke(app, ["hive", "join", "--help"]).output
+    assert "Founder" not in said
     assert seen_headers == ["", "SEED1-VALID"]
     assert hive_pulse.load_state()["enabled"] is True

@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **Each Mac may join the Hive, without an invitation:** `sanctum hive join`. The first 10 still get a numbered
+  seal, and the first one sees where to say hello. Nobody joins without a yes.
+
 ### Fixed
 
 - **`sanctum haus install --tier 27b` stops before the download when the Mac has less than 32 GB of memory,**

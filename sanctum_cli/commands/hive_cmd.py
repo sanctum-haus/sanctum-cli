@@ -101,7 +101,8 @@ def _print_seal_panel(
         lines.append(f"Verify:      [dim]{verify_url}[/]")
     if tier == "seed-1" and newly_minted:
         lines.append(
-            "[bold yellow]Screenshot your Gold Crest or say hi with `sanctum ui` / `sanctum bug-report`![/]"
+            "[bold yellow]The Hive does not know who you are. Tell us, if you like:[/] "
+            "https://github.com/sanctum-haus/sanctum-cli/issues/new"
         )
     else:
         lines.append("[dim]View anytime with `sanctum hive seal` · Gold crest auto-unlocked in `sanctum ui`.[/]")
@@ -120,7 +121,7 @@ def hive_join(
         typer.Option(
             "--invite",
             envvar="SANCTUM_HIVE_INVITE",
-            help="Founder invite token required while Seed #1 and Founding Circle seats (#1-#10) are reserved.",
+            help="Invitation code. Only for a Hive that asks for one: ours is open to each Mac.",
         ),
     ] = "",
     no_open: Annotated[
@@ -158,8 +159,8 @@ def hive_join(
     elif res.get("error") == "invite_required":
         seat_num = res.get("reserved_seat") or 1
         console.print(
-            f"[yellow]![/] Seat #{seat_num} (Seed #1 / Founding Circle) is protected against bot squatters.\n"
-            f"  Pass your founder invite token: [bold]sanctum hive join --invite <token>[/]"
+            f"[yellow]![/] This Hive wants an invitation for seat #{seat_num}.\n"
+            f"  With a code: [bold]sanctum hive join --invite <code>[/]"
         )
         return
     else:
