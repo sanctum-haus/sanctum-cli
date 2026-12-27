@@ -884,3 +884,128 @@ def test_a_mac_without_the_suite_has_nothing_to_look_after(certs: Path) -> None:
     assert upkeep.run(certs.parent, has_brain=False, now=NIGHT) == []
     assert upkeep.report(certs.parent) == (None, [])
     assert not certs.exists()
+
+
+def test_heartbeat_writes_boot_ready_for_this_boot(
+    mac: Mac, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = Path.home() / ".sanctum"
+    boot_ready = root / "state" / "boot-ready.json"
+    boottime: list[subprocess.CompletedProcess[str] | Exception] = [
+        subprocess.CompletedProcess(["sysctl"], 0, "{ sec = 1712345678, usec = 0 }\n", "")
+    ]
+    real_run = mac.run
+
+    def run(argv: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        if Path(argv[0]).name == "sysctl":
+            assert argv[1:] == ["-n", "kern.boottime"]
+            assert kwargs.get("timeout")
+            reply = boottime[0]
+            if isinstance(reply, Exception):
+                raise reply
+            return reply
+        return real_run(argv, **kwargs)
+
+    monkeypatch.setattr(upkeep.subprocess, "run", run)
+    proxy_up, mlx_up = [False], [False]
+    monkeypatch.setattr(haus_cmd, "proxyd_health", lambda: proxy_up[0])
+    monkeypatch.setattr(haus_cmd, "mlx_health", lambda: mlx_up[0])
+
+    # Services down or only proxy up while a model is present: write nothing.
+    assert heartbeat(monkeypatch, NIGHT).exit_code == 0
+    assert not boot_ready.exists()
+    proxy_up[0] = True
+    assert heartbeat(monkeypatch, NIGHT).exit_code == 0
+    assert not boot_ready.exists()
+
+    # Services up, but sysctl fails or times out: write nothing.
+    mlx_up[0] = True
+    boottime[0] = subprocess.CompletedProcess(["sysctl"], 1, "", "failed")
+    assert heartbeat(monkeypatch, NIGHT).exit_code == 0
+    assert not boot_ready.exists()
+    boottime[0] = subprocess.TimeoutExpired(["sysctl", "-n", "kern.boottime"], 5)
+    assert heartbeat(monkeypatch, NIGHT).exit_code == 0
+    assert not boot_ready.exists()
+
+    # Pre-existing install file without boot_id is replaced atomically once sysctl answers.
+    boot_ready.parent.mkdir(parents=True, exist_ok=True)
+    boot_ready.write_text('{"ready": true, "ts": "2026-01-01T00:00:00+00:00"}\n', encoding="utf-8")
+    boottime[0] = subprocess.CompletedProcess(
+        ["sysctl"], 0, "{ sec = 1712345678, usec = 123456 } Fri Apr  5 12:34:38 2024\n", ""
+    )
+    assert heartbeat(monkeypatch, NIGHT).exit_code == 0
+    data = json.loads(boot_ready.read_text(encoding="utf-8"))
+    assert data["ready"] is True
+    assert data["boot_id"] == 1712345678
+    assert isinstance(data["ts"], str) and data["ts"]
+    assert not (root / "state" / "boot-ready.json.new").exists()
+
+    # Same boot: leave the file untouched.
+    os.utime(boot_ready, (1_700_000_000, 1_700_000_000))
+    assert heartbeat(monkeypatch, NIGHT).exit_code == 0
+    assert boot_ready.stat().st_mtime == 1_700_000_000
+
+    # New boot: write the new boot_id.
+    boottime[0] = subprocess.CompletedProcess(["sysctl"], 0, "{ sec = 1712349999, usec = 0 }\n", "")
+    assert heartbeat(monkeypatch, NIGHT).exit_code == 0
+    assert json.loads(boot_ready.read_text(encoding="utf-8"))["boot_id"] == 1712349999
+
+    # Without a local model, proxyd alone is enough.
+    haus_cmd.save_rust_state({"release_tag": "rust-v1.0.0"})
+    mlx_up[0] = False
+    boottime[0] = subprocess.CompletedProcess(["sysctl"], 0, "{ sec = 1712355555, usec = 0 }\n", "")
+    assert heartbeat(monkeypatch, NIGHT).exit_code == 0
+    assert json.loads(boot_ready.read_text(encoding="utf-8"))["boot_id"] == 1712355555
+
+    # Operator hub: daily upkeep is off, so boot-ready.json stays untouched.
+    _operator_hub(root)
+    boottime[0] = subprocess.CompletedProcess(["sysctl"], 0, "{ sec = 1712366666, usec = 0 }\n", "")
+    assert heartbeat(monkeypatch, NIGHT).exit_code == 0
+    assert json.loads(boot_ready.read_text(encoding="utf-8"))["boot_id"] == 1712355555
+
+
+def test_proxy_jsonl_logs_keep_newest_whole_lines_in_place(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(upkeep, "LOG_BYTES", 200)
+    folder = Path.home() / ".openclaw" / "logs"
+    folder.mkdir(parents=True)
+    usage = folder / "token-usage.jsonl"
+    audit = folder / "cloud-proxy-audit.jsonl"
+
+    lines_23 = [f'{{"i":{100 + i},"pad":"abcd"}}\n'.encode() for i in range(15)]  # 23 B -> 345 B
+    lines_25 = [f'{{"i":{100 + i},"pad":"abcdef"}}\n'.encode() for i in range(15)]  # 25 B -> 375 B
+    usage.write_bytes(b"".join(lines_23))
+    usage.chmod(0o600)
+    audit.write_bytes(b"".join(lines_25[:4]))  # 100 B <= 200: stays untouched
+    inode_before = usage.stat().st_ino
+
+    with usage.open("ab", buffering=0) as proxy:
+        assert care() == []
+        kept_raw = usage.read_bytes()
+        assert 0 < len(kept_raw) <= 50
+        assert kept_raw == b"".join(lines_23[-2:])
+        assert [json.loads(line)["i"] for line in kept_raw.splitlines()] == [113, 114]
+        assert usage.stat().st_ino == inode_before
+        assert usage.stat().st_mode & 0o777 == 0o600
+        assert audit.read_bytes() == b"".join(lines_25[:4])
+        proxy.write(b'{"i":115,"pad":"abcd"}\n')
+
+    assert [json.loads(line)["i"] for line in usage.read_bytes().splitlines()] == [113, 114, 115]
+
+    # Exact quarter boundary on audit, permission error on usage.
+    audit.write_bytes(b"".join(lines_25))
+    usage.write_bytes(b"".join(lines_23))
+    usage.chmod(0o400)
+    (problem,) = care(NIGHT + DAY)
+    assert "token-usage.jsonl (Permission denied)" in problem
+    assert audit.read_bytes() == b"".join(lines_25[-2:])
+    usage.chmod(0o600)
+
+    # Symlinks are never followed.
+    outside = tmp_path / "outside.jsonl"
+    outside.write_bytes(b"".join(lines_25))
+    audit.unlink()
+    audit.symlink_to(outside)
+    assert care(NIGHT + 2 * DAY) == []
+    assert outside.read_bytes() == b"".join(lines_25)

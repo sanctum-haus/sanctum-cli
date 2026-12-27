@@ -241,3 +241,33 @@ def test_the_python_dragon_asks_for_disk_and_memory(mac: Any) -> None:
         assert res.exit_code == 1
         assert word in " ".join(res.output.split())
         assert SKIP in res.output
+
+
+def test_tier_27b_stops_on_16gb_mac_and_names_9b(
+    mac: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for ram_gb in (16, 24):
+        mac(ram_gb=ram_gb)
+        went_on, text = _install("--tier", "27b")
+        assert not went_on
+        assert (
+            f"The 27b model needs 32 GB of memory, and this Mac has {ram_gb} GB; "
+            f"use `--tier 9b` ({SKIP}=1 skips this check)." in text
+        )
+        assert not _install("--tier", "27b", "--dry-run")[0]
+        assert _install()[0]
+        assert _install("--tier", "9b")[0]
+        assert _install("--tier", "27b", "--skip-model")[0]
+
+    mac(ram_gb=32)
+    assert _install("--tier", "27b")[0]
+
+    mac(ram_gb=8)
+    went_on, text = _install("--tier", "27b")
+    assert not went_on
+    assert "needs 16 GB of memory, and this Mac has 8 GB" in text
+    assert "--tier 9b" not in text
+
+    mac(ram_gb=16)
+    monkeypatch.setenv(SKIP, "1")
+    assert _install("--tier", "27b")[0]

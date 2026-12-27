@@ -21,6 +21,8 @@ if TYPE_CHECKING:
 
 ENV_SKIP = "SANCTUM_SKIP_PREFLIGHT"
 MIN_RAM_GB = 16
+# The 27b model is about 16 GB, and the server gets its 27b memory budget from 30 GB up.
+MIN_27B_RAM_GB = 30
 GB = 1_000_000_000  # as macOS and disk makers count
 # The archive, the copy that is checked and the copy that is installed, all at the same time.
 SUITE_BYTES = 2 * GB
@@ -62,6 +64,7 @@ def problem(
     margin_bytes: int = 0,
     suite: str = "",
     min_macos: str = "",
+    tier: str = "",
 ) -> str | None:
     """1 sentence about why this Mac cannot use the download, or ``None``.
 
@@ -81,6 +84,11 @@ def problem(
         return (
             f"The local brain needs {MIN_RAM_GB} GB of memory, "
             f"and this Mac has {ram_gb} GB {way_out}."
+        )
+    if tier.strip().lower() == "27b" and 0 < ram_gb < MIN_27B_RAM_GB:
+        return (
+            f"The 27b model needs 32 GB of memory, "
+            f"and this Mac has {ram_gb} GB; use `--tier 9b` {way_out}."
         )
     place = folder
     while not place.exists() and place != place.parent:

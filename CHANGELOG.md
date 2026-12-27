@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **`sanctum haus install --tier 27b` stops before the download when the Mac has less than 32 GB of memory,**
+  and names `--tier 9b`. Without `--tier`, Sanctum chooses the model by itself, as before.
+- **Another `--tier` changes each setting that belongs to the model:** the name in the proxy, the memory
+  limits of the model server and the adapter. Your own changes in the settings of the proxy stay.
+- **`boot-ready.json` names the start of the Mac.** The daily care writes it again after each start, when
+  the proxy and the local model answer.
+- **2 logs of the proxy stay small.** `token-usage.jsonl` and `cloud-proxy-audit.jsonl` keep their newest
+  lines when they grow over 10 MB.
+- **The settings of the proxy keep their rights, and a link stays a link,** when Sanctum changes a line.
+
 ## [1.0.28] - 2026-12-26
 
 ### Added
