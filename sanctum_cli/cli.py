@@ -1701,3 +1701,33 @@ def _say_what_went_wrong(
             "command, and report what it says",
         )
     )
+
+
+nodes_app = typer.Typer(help="NodeParity: every node on main, clean, same SHA, matching artifacts.")
+
+def _nodes_run(cmd: str, extra: list[str] | None = None) -> None:
+    import subprocess, os
+    script = os.path.expanduser("~/.sanctum/scripts/node-sync/node_sync.py")
+    raise typer.Exit(subprocess.call(["python3", script, cmd, *(extra or [])]))
+
+@nodes_app.command("check")
+def nodes_check() -> None:
+    """Exit 0 only when every node matches origin/main."""
+    _nodes_run("check")
+
+@nodes_app.command("sync")
+def nodes_sync() -> None:
+    """Repair safe drift, then check."""
+    _nodes_run("sync")
+
+@nodes_app.command("fix")
+def nodes_fix() -> None:
+    """Same safe repairs as sync, including committing non-secret local work on main."""
+    _nodes_run("fix")
+
+@nodes_app.command("status")
+def nodes_status() -> None:
+    """Show the parity table. Always exits 0."""
+    _nodes_run("status")
+
+app.add_typer(nodes_app, name="nodes")
